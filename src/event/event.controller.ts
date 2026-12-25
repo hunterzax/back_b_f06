@@ -95,13 +95,22 @@ export class EventController {
         107, // menus_id event 105 | (doc 1 2 3) Off-spec Gas 107 | (doc 3.9 4 5 6) Emergency/Difficult Day 106 | (doc 7 8) OFO 1013
         2
       )
-    } catch (error) {
-    }
+    } catch (error) {}
 
     return updateStatus
   }
 
   // doc 1
+
+  @UseGuards(AuthGuard)
+  @Post('pdf-preview')
+  async previewEventPdf(@Res() res: any, @Req() req: any, @Body() body: any) {
+    const userId = req?.user?.sub
+    const buffer = await this.eventService.previewEventPdf(body?.docType, body?.data, userId, body?.shipperId)
+    res.setHeader('Content-Type', 'application/pdf')
+    res.setHeader('Content-Disposition', 'inline; filename=preview.pdf')
+    res.end(buffer)
+  }
 
   @UseGuards(AuthGuard)
   @Get('offspec-gas/doc1/pdf/:id')
@@ -180,8 +189,7 @@ export class EventController {
         107, // menus_id event 105 | (doc 1 2 3) Off-spec Gas 107 | (doc 3.9 4 5 6) Emergency/Difficult Day 106 | (doc 7 8) OFO 1013
         2
       )
-    } catch (error) {
-    }
+    } catch (error) {}
 
     return changeModeZoneBaseInventoryCreate
   }
@@ -243,8 +251,7 @@ export class EventController {
         107, // menus_id event 105 | (doc 1 2 3) Off-spec Gas 107 | (doc 3.9 4 5 6) Emergency/Difficult Day 106 | (doc 7 8) OFO 1013
         2
       )
-    } catch (error) {
-    }
+    } catch (error) {}
 
     return changeModeZoneBaseInventoryAction
   }
@@ -408,8 +415,7 @@ export class EventController {
         107, // menus_id event 105 | (doc 1 2 3) Off-spec Gas 107 | (doc 3.9 4 5 6) Emergency/Difficult Day 106 | (doc 7 8) OFO 1013
         2
       )
-    } catch (error) {
-    }
+    } catch (error) {}
 
     return doc2Create
   }
@@ -461,8 +467,7 @@ export class EventController {
         107, // menus_id event 105 | (doc 1 2 3) Off-spec Gas 107 | (doc 3.9 4 5 6) Emergency/Difficult Day 106 | (doc 7 8) OFO 1013
         2
       )
-    } catch (error) {
-    }
+    } catch (error) {}
 
     return doc2Edit
   }
@@ -524,8 +529,7 @@ export class EventController {
         107, // menus_id event 105 | (doc 1 2 3) Off-spec Gas 107 | (doc 3.9 4 5 6) Emergency/Difficult Day 106 | (doc 7 8) OFO 1013
         2
       )
-    } catch (error) {
-    }
+    } catch (error) {}
 
     return actions
   }
@@ -633,7 +637,6 @@ export class EventController {
         }
       })
       if (userType?.id === 3) {
-        
         const shipperData = await this.prisma.group.findFirst({
           where: {
             account_manage: {
@@ -679,8 +682,7 @@ export class EventController {
         107, // menus_id event 105 | (doc 1 2 3) Off-spec Gas 107 | (doc 3.9 4 5 6) Emergency/Difficult Day 106 | (doc 7 8) OFO 1013
         2
       )
-    } catch (error) {
-    }
+    } catch (error) {}
 
     return doc3Create
   }
@@ -732,8 +734,7 @@ export class EventController {
         107, // menus_id event 105 | (doc 1 2 3) Off-spec Gas 107 | (doc 3.9 4 5 6) Emergency/Difficult Day 106 | (doc 7 8) OFO 1013
         2
       )
-    } catch (error) {
-    }
+    } catch (error) {}
 
     return doc3Edit
   }
@@ -795,8 +796,7 @@ export class EventController {
         107, // menus_id event 105 | (doc 1 2 3) Off-spec Gas 107 | (doc 3.9 4 5 6) Emergency/Difficult Day 106 | (doc 7 8) OFO 1013
         2
       )
-    } catch (error) {
-    }
+    } catch (error) {}
 
     return actions
   }
@@ -889,8 +889,7 @@ export class EventController {
         106, // menus_id event 105 | (doc 1 2 3) Off-spec Gas 107 | (doc 3.9 4 5 6) Emergency/Difficult Day 106 | (doc 7 8) OFO 1013
         2
       )
-    } catch (error) {
-    }
+    } catch (error) {}
 
     return updateStatus
   }
@@ -916,7 +915,6 @@ export class EventController {
 
     // await this.eventService.writeReq(req, `emer/doc39`, 'create', generatedoc39and4);
 
-
     // tell frontend to refresh waitinglist
     try {
       middleNotiInapp(
@@ -926,8 +924,7 @@ export class EventController {
         106, // menus_id event 105 | (doc 1 2 3) Off-spec Gas 107 | (doc 3.9 4 5 6) Emergency/Difficult Day 106 | (doc 7 8) OFO 1013
         2
       )
-    } catch (error) {
-    }
+    } catch (error) {}
 
     return generatedoc39and4
   }
@@ -1048,8 +1045,7 @@ export class EventController {
         106, // menus_id event 105 | (doc 1 2 3) Off-spec Gas 107 | (doc 3.9 4 5 6) Emergency/Difficult Day 106 | (doc 7 8) OFO 1013
         2
       )
-    } catch (error) {
-    }
+    } catch (error) {}
 
     return doc39Create
   }
@@ -1111,8 +1107,7 @@ export class EventController {
         106, // menus_id event 105 | (doc 1 2 3) Off-spec Gas 107 | (doc 3.9 4 5 6) Emergency/Difficult Day 106 | (doc 7 8) OFO 1013
         2
       )
-    } catch (error) {
-    }
+    } catch (error) {}
 
     return doc39Edit
   }
@@ -1183,8 +1178,7 @@ export class EventController {
         106, // menus_id event 105 | (doc 1 2 3) Off-spec Gas 107 | (doc 3.9 4 5 6) Emergency/Difficult Day 106 | (doc 7 8) OFO 1013
         2
       )
-    } catch (error) {
-    }
+    } catch (error) {}
 
     return actions
   }
@@ -1288,8 +1282,7 @@ export class EventController {
         106, // menus_id event 105 | (doc 1 2 3) Off-spec Gas 107 | (doc 3.9 4 5 6) Emergency/Difficult Day 106 | (doc 7 8) OFO 1013
         2
       )
-    } catch (error) {
-    }
+    } catch (error) {}
 
     return doc4Create
   }
@@ -1323,8 +1316,7 @@ export class EventController {
         106, // menus_id event 105 | (doc 1 2 3) Off-spec Gas 107 | (doc 3.9 4 5 6) Emergency/Difficult Day 106 | (doc 7 8) OFO 1013
         2
       )
-    } catch (error) {
-    }
+    } catch (error) {}
 
     return changeModeZoneBaseInventoryAction
   }
@@ -1447,8 +1439,7 @@ export class EventController {
         106, // menus_id event 105 | (doc 1 2 3) Off-spec Gas 107 | (doc 3.9 4 5 6) Emergency/Difficult Day 106 | (doc 7 8) OFO 1013
         2
       )
-    } catch (error) {
-    }
+    } catch (error) {}
 
     return doc5Create
   }
@@ -1509,8 +1500,7 @@ export class EventController {
         106, // menus_id event 105 | (doc 1 2 3) Off-spec Gas 107 | (doc 3.9 4 5 6) Emergency/Difficult Day 106 | (doc 7 8) OFO 1013
         2
       )
-    } catch (error) {
-    }
+    } catch (error) {}
 
     return doc39Edit
   }
@@ -1581,8 +1571,7 @@ export class EventController {
         106, // menus_id event 105 | (doc 1 2 3) Off-spec Gas 107 | (doc 3.9 4 5 6) Emergency/Difficult Day 106 | (doc 7 8) OFO 1013
         2
       )
-    } catch (error) {
-    }
+    } catch (error) {}
 
     return actions
   }
@@ -1704,8 +1693,7 @@ export class EventController {
         106, // menus_id event 105 | (doc 1 2 3) Off-spec Gas 107 | (doc 3.9 4 5 6) Emergency/Difficult Day 106 | (doc 7 8) OFO 1013
         2
       )
-    } catch (error) {
-    }
+    } catch (error) {}
 
     return doc6Create
   }
@@ -1767,8 +1755,7 @@ export class EventController {
         106, // menus_id event 105 | (doc 1 2 3) Off-spec Gas 107 | (doc 3.9 4 5 6) Emergency/Difficult Day 106 | (doc 7 8) OFO 1013
         2
       )
-    } catch (error) {
-    }
+    } catch (error) {}
 
     return doc6Edit
   }
@@ -1839,8 +1826,7 @@ export class EventController {
         106, // menus_id event 105 | (doc 1 2 3) Off-spec Gas 107 | (doc 3.9 4 5 6) Emergency/Difficult Day 106 | (doc 7 8) OFO 1013
         2
       )
-    } catch (error) {
-    }
+    } catch (error) {}
 
     return actions
   }
@@ -1933,8 +1919,7 @@ export class EventController {
         1013, // menus_id event 105 | (doc 1 2 3) Off-spec Gas 107 | (doc 3.9 4 5 6) Emergency/Difficult Day 106 | (doc 7 8) OFO 1013
         2
       )
-    } catch (error) {
-    }
+    } catch (error) {}
 
     return updateStatus
   }
@@ -1978,7 +1963,6 @@ export class EventController {
 
     // await this.eventService.writeReq(req, `emer/doc39`, 'create', generatedoc7);
 
-
     // tell frontend to refresh waitinglist
     try {
       middleNotiInapp(
@@ -1988,8 +1972,7 @@ export class EventController {
         1013, // menus_id event 105 | (doc 1 2 3) Off-spec Gas 107 | (doc 3.9 4 5 6) Emergency/Difficult Day 106 | (doc 7 8) OFO 1013
         2
       )
-    } catch (error) {
-    }
+    } catch (error) {}
     return generatedoc7
   }
 
@@ -2025,7 +2008,6 @@ export class EventController {
   @UseGuards(AuthGuard)
   @Post('ofo/doc7')
   async doc7Create(@Body() body: any, @Req() req: any) {
-
     if (!body || !body.event_date) {
       throw new HttpException(
         {
@@ -2071,8 +2053,7 @@ export class EventController {
         1013, // menus_id event 105 | (doc 1 2 3) Off-spec Gas 107 | (doc 3.9 4 5 6) Emergency/Difficult Day 106 | (doc 7 8) OFO 1013
         2
       )
-    } catch (error) {
-    }
+    } catch (error) {}
 
     return doc7Create
   }
@@ -2157,8 +2138,7 @@ export class EventController {
         1013, // menus_id event 105 | (doc 1 2 3) Off-spec Gas 107 | (doc 3.9 4 5 6) Emergency/Difficult Day 106 | (doc 7 8) OFO 1013
         2
       )
-    } catch (error) {
-    }
+    } catch (error) {}
 
     return actions
   }
@@ -2287,8 +2267,7 @@ export class EventController {
         1013, // menus_id event 105 | (doc 1 2 3) Off-spec Gas 107 | (doc 3.9 4 5 6) Emergency/Difficult Day 106 | (doc 7 8) OFO 1013
         2
       )
-    } catch (error) {
-    }
+    } catch (error) {}
 
     return doc8Create
   }
@@ -2342,8 +2321,7 @@ export class EventController {
         1013, // menus_id event 105 | (doc 1 2 3) Off-spec Gas 107 | (doc 3.9 4 5 6) Emergency/Difficult Day 106 | (doc 7 8) OFO 1013
         2
       )
-    } catch (error) {
-    }
+    } catch (error) {}
 
     return doc8Edit
   }
@@ -2351,14 +2329,10 @@ export class EventController {
   @UseGuards(AuthGuard)
   @Post('ofo/doc8/findDoc7')
   async doc8findDoc7(@Body() body: any, @Req() req: any) {
-
     const doc8findDoc7 = await this.eventService.doc8findDoc7(body, req?.user?.sub)
 
     return doc8findDoc7
   }
-
-
-
 
   // ok inapp
   @UseGuards(AuthGuard)
@@ -2426,8 +2400,7 @@ export class EventController {
         1013, // menus_id event 105 | (doc 1 2 3) Off-spec Gas 107 | (doc 3.9 4 5 6) Emergency/Difficult Day 106 | (doc 7 8) OFO 1013
         2
       )
-    } catch (error) {
-    }
+    } catch (error) {}
 
     return actions
   }
@@ -2520,8 +2493,7 @@ export class EventController {
         106, // menus_id event 105 | (doc 1 2 3) Off-spec Gas 107 | (doc 3.9 4 5 6) Emergency/Difficult Day 106 | (doc 7 8) OFO 1013
         2
       )
-    } catch (error) {
-    }
+    } catch (error) {}
 
     return doc41Create
   }
@@ -2607,8 +2579,7 @@ export class EventController {
         106, // menus_id event 105 | (doc 1 2 3) Off-spec Gas 107 | (doc 3.9 4 5 6) Emergency/Difficult Day 106 | (doc 7 8) OFO 1013
         2
       )
-    } catch (error) {
-    }
+    } catch (error) {}
 
     return actions
   }

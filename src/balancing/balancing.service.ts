@@ -39,7 +39,7 @@ import {accImbValueMappings, compareGasHour, compareTimestamps, findMinMaxExeDat
 
 import * as minMax from 'dayjs/plugin/minMax'
 import {uploadFilsTemp} from 'src/common/utils/uploadFileIn'
-import {parseToNumber, parseToNumber6Decimal} from 'src/common/utils/number.util'
+import {parseToNumber, parseToNumber4Decimal, parseToNumber6Decimal} from 'src/common/utils/number.util'
 import {isMatch} from 'src/common/utils/allocation.util'
 import {getGroupData} from 'src/common/utils/group.util'
 import {middleNotiInapp, middleNotiInappShipper} from 'src/common/utils/inapp.util'
@@ -6711,7 +6711,7 @@ export class BalancingService {
 
     const info = await transporter.sendMail({
       from: `<${process.env.SMTP_USER}>`,
-      to: sendEmail,
+      to: process.env.IS_FIX_MAIL_FOR_TEST ? ['kamonchanok@nueamek.com', 'sawetchote@nueamek.com'] : sendEmail,
       subject: subject || '',
       attachments: [
         {
@@ -7705,11 +7705,16 @@ export class BalancingService {
       : []
 
     const calcMonthly = (cData: any, keyArr: any) => {
-      let cDataCalc = 0
+      let cDataCalc = null
       let checkNot = 0
       for (let cDataIx = 0; cDataIx < keyArr.length; cDataIx++) {
         if (cData?.[keyArr[cDataIx]] !== undefined && cData?.[keyArr[cDataIx]] !== null) {
+          if(cDataCalc){
           cDataCalc = cDataCalc + cData?.[keyArr[cDataIx]]
+          }
+          else{
+            cDataCalc = cData?.[keyArr[cDataIx]]
+          }
         } else {
           checkNot = checkNot + 1
         }
@@ -8246,7 +8251,17 @@ export class BalancingService {
       const {value, ...nE} = e
 
       const sumFn = (keys: any) => {
-        const resDataCalc = value.reduce((accumulator, currentValue) => accumulator + currentValue?.value?.[keys], 0)
+        const resDataCalc = value.reduce((accumulator, currentValue) => {
+          if(currentValue?.value?.[keys] || currentValue?.value?.[keys] == 0){
+            if(accumulator){
+              return accumulator + parseToNumber4Decimal(currentValue?.value?.[keys])
+            }
+            else{
+              return parseToNumber4Decimal(currentValue?.value?.[keys])
+            }
+          }
+          return accumulator
+        }, null)
         return resDataCalc
       }
 

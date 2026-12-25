@@ -6,7 +6,8 @@ import * as utc from 'dayjs/plugin/utc'
 import * as timezone from 'dayjs/plugin/timezone'
 
 import * as isBetween from 'dayjs/plugin/isBetween' // นำเข้า plugin isBetween
-import {checkStartEndBoom, getTodayEndAdd7, getTodayNowAdd7, getTodayStartAdd7} from 'src/common/utils/date.util'
+import {getTodayEndAdd7, getTodayNowAdd7, getTodayStartAdd7} from 'src/common/utils/date.util'
+import {autoEndRange, autoEndRowData, classifyAutoEndDate} from 'src/common/utils/auto-end-date.util'
 dayjs.extend(isBetween) // เปิดใช้งาน plugin isBetween
 dayjs.extend(utc)
 dayjs.extend(timezone)
@@ -77,21 +78,10 @@ export class ParameterPlanningDeadlineService {
         term_type_id: term_type_id
       }
     })
-    let flagSE = false
+    const range = autoEndRange(start_date, end_date)
+    const decision = classifyAutoEndDate(checkSE, range.start, range.end)
 
-    if (checkSE.length > 0) {
-      for (let i = 0; i < checkSE.length; i++) {
-        const isOverlap = await checkStartEndBoom(checkSE[i]?.start_date, checkSE[i]?.end_date, start_date, end_date)
-        if (isOverlap) {
-          flagSE = true
-          break
-        }
-      }
-    } else {
-      flagSE = false
-    }
-
-    if (flagSE) {
+    if (decision.action === 'overlap') {
       throw new HttpException(
         {
           status: HttpStatus.BAD_REQUEST,
@@ -100,7 +90,14 @@ export class ParameterPlanningDeadlineService {
         HttpStatus.BAD_REQUEST
       )
     } else {
-      const planningDeadlineCreate = await this.prisma.planning_deadline.create({
+      const planningDeadlineCreate = await this.prisma.$transaction(async (tx) => {
+        if (decision.action === 'autoEnd') {
+          await tx.planning_deadline.updateMany({
+            where: {id: {in: decision.ids}},
+            data: autoEndRowData(range.start, userId)
+          })
+        }
+        return tx.planning_deadline.create({
         data: {
           ...dataWithout,
           ...(term_type_id !== null && {
@@ -122,6 +119,7 @@ export class ParameterPlanningDeadlineService {
           }
         }
       })
+      })
       return planningDeadlineCreate
     }
   }
@@ -137,20 +135,10 @@ export class ParameterPlanningDeadlineService {
         term_type_id: term_type_id
       }
     })
-    let flagSE = false
-    if (checkSE.length > 0) {
-      for (let i = 0; i < checkSE.length; i++) {
-        const isOverlap = await checkStartEndBoom(checkSE[i]?.start_date, checkSE[i]?.end_date, start_date, end_date)
-        if (isOverlap) {
-          flagSE = true
-          break
-        }
-      }
-    } else {
-      flagSE = false
-    }
+    const range = autoEndRange(start_date, end_date)
+    const decision = classifyAutoEndDate(checkSE, range.start, range.end, Number(id))
 
-    if (flagSE) {
+    if (decision.action === 'overlap') {
       throw new HttpException(
         {
           status: HttpStatus.BAD_REQUEST,
@@ -159,7 +147,14 @@ export class ParameterPlanningDeadlineService {
         HttpStatus.BAD_REQUEST
       )
     } else {
-      const planningDeadlineEdit = await this.prisma.planning_deadline.update({
+      const planningDeadlineEdit = await this.prisma.$transaction(async (tx) => {
+        if (decision.action === 'autoEnd') {
+          await tx.planning_deadline.updateMany({
+            where: {id: {in: decision.ids}},
+            data: autoEndRowData(range.start, userId)
+          })
+        }
+        return tx.planning_deadline.update({
         where: {
           id: Number(id)
         },
@@ -183,6 +178,7 @@ export class ParameterPlanningDeadlineService {
           },
           update_date_num: getTodayNowAdd7().unix()
         }
+      })
       })
       return planningDeadlineEdit
     }

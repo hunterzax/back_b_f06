@@ -80,3 +80,14 @@ export const renameMethod = (
   }
   return ''
 }
+
+// แปลง index คอลัมน์แบบ 0-based เป็นชื่อคอลัมน์ Excel (0 -> A, 25 -> Z, 26 -> AA)
+export const numberToExcelColumn = (index: number): string => {
+  let letter = ''
+  let n = index
+  while (n >= 0) {
+    letter = String.fromCharCode((n % 26) + 65) + letter
+    n = Math.floor(n / 26) - 1
+  }
+  return letter
+}

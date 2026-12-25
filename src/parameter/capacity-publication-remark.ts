@@ -12,11 +12,11 @@ import * as timezone from 'dayjs/plugin/timezone'
 
 import * as isBetween from 'dayjs/plugin/isBetween' // นำเข้า plugin isBetween
 import {
-  checkStartEndBoom,
   getTodayEndAdd7,
   getTodayNowAdd7,
   getTodayStartAdd7
 } from 'src/common/utils/date.util'
+import {autoEndRange, autoEndRowData, classifyAutoEndDate} from 'src/common/utils/auto-end-date.util'
 dayjs.extend(isBetween) // เปิดใช้งาน plugin isBetween
 dayjs.extend(utc)
 dayjs.extend(timezone)
@@ -102,33 +102,10 @@ export class ParameterCapacityPublicationRemarkService {
           where: {}
         }
       )
-    let flagSE = false
+    const range = autoEndRange(start_date, end_date)
+    const decision = classifyAutoEndDate(checkSE, range.start, range.end)
 
-    if (checkSE.length > 0) {
-      for (
-        let i = 0;
-        i < checkSE.length;
-        i++
-      ) {
-        const isOverlap =
-          await checkStartEndBoom(
-            checkSE[i]
-              ?.start_date,
-            checkSE[i]
-              ?.end_date,
-            start_date,
-            end_date
-          )
-        if (isOverlap) {
-          flagSE = true
-          break
-        }
-      }
-    } else {
-      flagSE = false
-    }
-
-    if (flagSE) {
+    if (decision.action === 'overlap') {
       throw new HttpException(
         {
           status:
@@ -140,7 +117,14 @@ export class ParameterCapacityPublicationRemarkService {
       )
     } else {
       const capacityPublicationRemarkCreate =
-        await this.prisma.capacity_publication_remark.create(
+        await this.prisma.$transaction(async (tx) => {
+          if (decision.action === 'autoEnd') {
+            await tx.capacity_publication_remark.updateMany({
+              where: {id: {in: decision.ids}},
+              data: autoEndRowData(range.start, userId)
+            })
+          }
+          return tx.capacity_publication_remark.create(
           {
             data: {
               ...dataWithout,
@@ -171,6 +155,7 @@ export class ParameterCapacityPublicationRemarkService {
             }
           }
         )
+        })
       return capacityPublicationRemarkCreate
     }
   }
@@ -196,33 +181,10 @@ export class ParameterCapacityPublicationRemarkService {
           }
         }
       )
-    let flagSE = false
+    const range = autoEndRange(start_date, end_date)
+    const decision = classifyAutoEndDate(checkSE, range.start, range.end)
 
-    if (checkSE.length > 0) {
-      for (
-        let i = 0;
-        i < checkSE.length;
-        i++
-      ) {
-        const isOverlap =
-          await checkStartEndBoom(
-            checkSE[i]
-              ?.start_date,
-            checkSE[i]
-              ?.end_date,
-            start_date,
-            end_date
-          )
-        if (isOverlap) {
-          flagSE = true
-          break
-        }
-      }
-    } else {
-      flagSE = false
-    }
-
-    if (flagSE) {
+    if (decision.action === 'overlap') {
       throw new HttpException(
         {
           status:
@@ -234,7 +196,14 @@ export class ParameterCapacityPublicationRemarkService {
       )
     } else {
       const capacityPublicationRemarkEdit =
-        await this.prisma.capacity_publication_remark.update(
+        await this.prisma.$transaction(async (tx) => {
+          if (decision.action === 'autoEnd') {
+            await tx.capacity_publication_remark.updateMany({
+              where: {id: {in: decision.ids}},
+              data: autoEndRowData(range.start, userId)
+            })
+          }
+          return tx.capacity_publication_remark.update(
           {
             where: {
               id: Number(id)
@@ -268,6 +237,7 @@ export class ParameterCapacityPublicationRemarkService {
             }
           }
         )
+        })
       return capacityPublicationRemarkEdit
     }
   }

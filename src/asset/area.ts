@@ -18,6 +18,7 @@ import {
   getTodayStartAdd7
 } from 'src/common/utils/date.util'
 import axios from 'axios'
+import {autoEndRange, autoEndRowData, classifyAutoEndDate} from 'src/common/utils/auto-end-date.util'
 import {
   findMoveEndDatePoints,
   findMoveStartDatePoints,
@@ -241,7 +242,7 @@ export class AssetAreaService {
       : null
 
     const areaCk =
-      await this.prisma.area.findFirst(
+      await this.prisma.area.findMany(
         {
           where: {
             name: name,
@@ -295,7 +296,9 @@ export class AssetAreaService {
         }
       )
 
-    if (areaCk) {
+    const range = autoEndRange(start_date, end_date)
+    const decision = classifyAutoEndDate(areaCk, range.start, range.end)
+    if (decision.action === 'overlap') {
       throw new HttpException(
         {
           status:
@@ -320,6 +323,12 @@ export class AssetAreaService {
       'EAST-WEST'
     ) {
       const areaMaster = await this.prisma.$transaction(async (tx) => {
+        if (decision.action === 'autoEnd') {
+          await tx.area.updateMany({
+            where: {id: {in: decision.ids}},
+            data: autoEndRowData(range.start, userId)
+          })
+        }
         const newArea = await tx.area.create(
           {
             data: {
@@ -382,7 +391,14 @@ export class AssetAreaService {
       } = dataWithout
 
       const areaMaster =
-        await this.prisma.area.create(
+        await this.prisma.$transaction(async (tx) => {
+          if (decision.action === 'autoEnd') {
+            await tx.area.updateMany({
+              where: {id: {in: decision.ids}},
+              data: autoEndRowData(range.start, userId)
+            })
+          }
+          return tx.area.create(
           {
             data: {
               ...rest,
@@ -417,6 +433,7 @@ export class AssetAreaService {
             }
           }
         )
+        })
 
       return areaMaster
     }
@@ -453,7 +470,7 @@ export class AssetAreaService {
       : null
 
     const areaCk =
-      await this.prisma.area.findFirst(
+      await this.prisma.area.findMany(
         {
           where: {
             name: name,
@@ -509,7 +526,9 @@ export class AssetAreaService {
           }
         }
       )
-    if (areaCk) {
+    const range = autoEndRange(start_date, end_date)
+    const decision = classifyAutoEndDate(areaCk, range.start, range.end)
+    if (decision.action === 'overlap') {
       throw new HttpException(
         {
           status:
@@ -533,7 +552,14 @@ export class AssetAreaService {
       'EAST-WEST'
     ) {
       const areaMaster =
-        await this.prisma.area.update(
+        await this.prisma.$transaction(async (tx) => {
+          if (decision.action === 'autoEnd') {
+            await tx.area.updateMany({
+              where: {id: {in: decision.ids}},
+              data: autoEndRowData(range.start, userId)
+            })
+          }
+          return tx.area.update(
           {
             where: {
               id: Number(id)
@@ -570,6 +596,7 @@ export class AssetAreaService {
             }
           }
         )
+        })
 
       await this.prisma.east_west_supply_reference_quality_area.deleteMany(
         {
@@ -599,7 +626,14 @@ export class AssetAreaService {
       return areaMaster
     } else {
       const areaMaster =
-        await this.prisma.area.update(
+        await this.prisma.$transaction(async (tx) => {
+          if (decision.action === 'autoEnd') {
+            await tx.area.updateMany({
+              where: {id: {in: decision.ids}},
+              data: autoEndRowData(range.start, userId)
+            })
+          }
+          return tx.area.update(
           {
             where: {
               id: Number(id)
@@ -636,6 +670,7 @@ export class AssetAreaService {
             }
           }
         )
+        })
 
       return areaMaster
     }

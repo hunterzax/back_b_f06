@@ -1645,7 +1645,8 @@ export class TariffService {
           const aip = shipperDataObj && shipperDataObj?.['values']?.find((f: any) => f?.tag === 'aip')?.value || null // row ฟ้า
           const ain = shipperDataObj && shipperDataObj?.['values']?.find((f: any) => f?.tag === 'ain')?.value || null // row ฟ้า
 
-          const getFuel = Fuel?.find((f: any) => f?.gas_day === gas_day)?.values?.find((f: any) => f?.tag === 'nominatedValue')?.value || null
+          const nominatedFuel = Fuel?.find((f: any) => f?.gas_day === gas_day)?.values?.find((f: any) => f?.tag === 'nominatedValue');
+          const getFuel = (nominatedFuel?.value || nominatedFuel?.value == 0) ? nominatedFuel.value : null;
           const entryValue = findTag(['total_entry_east', 'total_entry_west', 'total_entry_east-west']) ?? null // Entry =  Total Entry ของ row สีฟ้า (sum ทุก zone รวมกัน)
 
           const exitValue = findTag(['total_exit_east', 'total_exit_west', 'total_exit_east-west']) ?? null
@@ -1670,7 +1671,7 @@ export class TariffService {
             gas_day,
             entry: entryValue,
             exit: exitValue,
-            fuel_gas: getFuel || null,
+            fuel_gas: getFuel,
             balancing_gas: findTag(['reserveBal_east', 'reserveBal_west']),
             change_in_ivent: findTag(['minInventoryChange_east', 'minInventoryChange_west', 'minInventoryChange_east-west']),
             shrinkage: findTag(['shrinkage_east', 'shrinkage_west', 'shrinkage_east-west']),

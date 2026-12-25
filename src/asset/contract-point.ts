@@ -6,6 +6,7 @@ import * as utc from 'dayjs/plugin/utc'
 import * as timezone from 'dayjs/plugin/timezone'
 import {checkStartEndBoom, getTodayEndAdd7, getTodayNowAdd7, getTodayNowDDMMYYYYDfaultAdd7, getTodayStartAdd7} from 'src/common/utils/date.util'
 import {AssetNominationPointService} from './nomination-point'
+import {autoEndRange, autoEndRowData, classifyAutoEndDate} from 'src/common/utils/auto-end-date.util'
 
 dayjs.extend(utc)
 dayjs.extend(timezone)
@@ -121,6 +122,7 @@ export class AssetContractPointService {
     const {contract_point_start_date, contract_point_end_date, entry_exit_id, zone_id, area_id, contract_nomination_point, nomination_point_start_date, nomination_point_end_date, ...dataWithout} = payload
 
     let validateList = []
+    let contractAutoEndIds: number[] = []
     const todayStart = getTodayStartAdd7().toDate()
     const todayEnd = getTodayEndAdd7().toDate()
     const startDayjs = contract_point_start_date ? getTodayNowAdd7(contract_point_start_date) : null
@@ -129,49 +131,26 @@ export class AssetContractPointService {
     const endDate = (endDayjs && endDayjs.isValid()) ? endDayjs.toDate() : null
 
     if (!!dataWithout?.contract_point) {
-      const ckName = await this.prisma.contract_point.findFirst({
+      const sameName = await this.prisma.contract_point.findMany({
         where: {
-          AND: [
-            {
-              contract_point: dataWithout?.contract_point
-            },
-            {
-              OR: [
-                {
-                  contract_point_start_date: {
-                    lte: startDate || todayStart
-                  }
-                }, // start_date ต้องก่อนหรือเท่ากับสิ้นสุดวันนี้
-                {
-                  contract_point_end_date: {
-                    lte: startDate || todayStart
-                  }
-                }
-              ]
-            },
-            {
-              OR: [
-                {
-                  contract_point_end_date: null
-                }, // ถ้า end_date เป็น null
-                {
-                  contract_point_end_date: {
-                    gt: startDate || todayStart
-                  }
-                }, // ถ้า end_date ไม่เป็น null ต้องหลังหรือเท่ากับเริ่มต้นวันนี้
-                {
-                  contract_point_end_date: {
-                    gt: endDate || todayEnd
-                  }
-                }
-              ]
-            }
-          ]
+          contract_point: dataWithout?.contract_point
         }
       })
-      if (!!ckName) {
-        const message = `This Contract point has already been used.`
-        validateList.push(message)
+      const range = autoEndRange(contract_point_start_date, contract_point_end_date)
+      const decision = classifyAutoEndDate(
+        sameName.map((row) => ({
+          id: row.id,
+          start_date: row.contract_point_start_date,
+          end_date: row.contract_point_end_date
+        })),
+        range.start,
+        range.end
+      )
+      if (decision.action === 'overlap') {
+        validateList.push(`This Contract point has already been used.`)
+      }
+      if (decision.action === 'autoEnd') {
+        contractAutoEndIds = decision.ids
       }
     }
     // contract_point_end_date
@@ -444,7 +423,15 @@ export class AssetContractPointService {
       }
     }
 
-    const configMasterPathCreate = await this.prisma.contract_point.create({
+    const contractRange = autoEndRange(contract_point_start_date, contract_point_end_date)
+    const configMasterPathCreate = await this.prisma.$transaction(async (tx) => {
+      if (contractAutoEndIds.length > 0) {
+        await tx.contract_point.updateMany({
+          where: {id: {in: contractAutoEndIds}},
+          data: autoEndRowData(contractRange.start, userId, 'contract_point_end_date')
+        })
+      }
+      return tx.contract_point.create({
       data: {
         ...dataWithout,
         nomination_point_list: {
@@ -481,6 +468,7 @@ export class AssetContractPointService {
         zone:true
       },
     })
+    })
 
     const contract_point_ = configMasterPathCreate?.contract_point
     const area_ = configMasterPathCreate?.area?.name
@@ -512,6 +500,7 @@ export class AssetContractPointService {
     const {contract_point_start_date, contract_point_end_date, entry_exit_id, zone_id, area_id, contract_nomination_point, nomination_point_start_date, nomination_point_end_date, ...dataWithout} = payload
 
     let validateList = []
+    let contractAutoEndIds: number[] = []
     const todayStart = getTodayStartAdd7().toDate()
     const todayEnd = getTodayEndAdd7().toDate()
     const startDayjs = contract_point_start_date ? getTodayNowAdd7(contract_point_start_date) : null
@@ -520,54 +509,30 @@ export class AssetContractPointService {
     const endDate = (endDayjs && endDayjs.isValid()) ? endDayjs.toDate() : null
 
     if (!!dataWithout?.contract_point) {
-      const ckName = await this.prisma.contract_point.findFirst({
+      const sameName = await this.prisma.contract_point.findMany({
         where: {
-          AND: [
-            {
-              id: {
-                not: Number(id)
-              }
-            },
-            {
-              contract_point: dataWithout?.contract_point
-            },
-            {
-              OR: [
-                {
-                  contract_point_start_date: {
-                    lte: startDate || todayStart
-                  }
-                }, // start_date ต้องก่อนหรือเท่ากับสิ้นสุดวันนี้
-                {
-                  contract_point_end_date: {
-                    lte: startDate || todayStart
-                  }
-                }
-              ]
-            },
-            {
-              OR: [
-                {
-                  contract_point_end_date: null
-                }, // ถ้า end_date เป็น null
-                {
-                  contract_point_end_date: {
-                    gt: startDate || todayStart
-                  }
-                }, // ถ้า end_date ไม่เป็น null ต้องหลังหรือเท่ากับเริ่มต้นวันนี้
-                {
-                  contract_point_end_date: {
-                    gt: endDate || todayEnd
-                  }
-                }
-              ]
-            }
-          ]
+          contract_point: dataWithout?.contract_point,
+          id: {
+            not: Number(id)
+          }
         }
       })
-      if (!!ckName) {
-        const message = `This Contract point has already been used.`
-        validateList.push(message)
+      const range = autoEndRange(contract_point_start_date, contract_point_end_date)
+      const decision = classifyAutoEndDate(
+        sameName.map((row) => ({
+          id: row.id,
+          start_date: row.contract_point_start_date,
+          end_date: row.contract_point_end_date
+        })),
+        range.start,
+        range.end,
+        Number(id)
+      )
+      if (decision.action === 'overlap') {
+        validateList.push(`This Contract point has already been used.`)
+      }
+      if (decision.action === 'autoEnd') {
+        contractAutoEndIds = decision.ids
       }
     }
 
@@ -1000,7 +965,15 @@ export class AssetContractPointService {
       }
     }
 
-    const configMasterPathEdit = await this.prisma.contract_point.update({
+    const contractRange = autoEndRange(contract_point_start_date, contract_point_end_date)
+    const configMasterPathEdit = await this.prisma.$transaction(async (tx) => {
+      if (contractAutoEndIds.length > 0) {
+        await tx.contract_point.updateMany({
+          where: {id: {in: contractAutoEndIds}},
+          data: autoEndRowData(contractRange.start, userId, 'contract_point_end_date')
+        })
+      }
+      return tx.contract_point.update({
       where: {
         id: Number(id)
       },
@@ -1039,6 +1012,7 @@ export class AssetContractPointService {
         update_date: getTodayNowAdd7().toDate(),
         update_date_num: getTodayNowAdd7().unix()
       }
+    })
     })
     const configMasterPathFind = await this.prisma.contract_point.findFirst({
       where:{

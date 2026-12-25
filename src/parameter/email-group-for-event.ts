@@ -12,11 +12,11 @@ import * as timezone from 'dayjs/plugin/timezone'
 
 import * as isBetween from 'dayjs/plugin/isBetween' // นำเข้า plugin isBetween
 import {
-  checkStartEndBoom,
   getTodayEndAdd7,
   getTodayNowAdd7,
   getTodayStartAdd7
 } from 'src/common/utils/date.util'
+import {autoEndRange, autoEndRowData, classifyAutoEndDate} from 'src/common/utils/auto-end-date.util'
 dayjs.extend(isBetween) // เปิดใช้งาน plugin isBetween
 dayjs.extend(utc)
 dayjs.extend(timezone)
@@ -110,20 +110,21 @@ export class ParameterEmailGroupForEventService {
       ...dataWithout
     } = payload
 
-    const checkF =
-      await this.prisma.edit_email_group_for_event.findFirst(
+    const sameName =
+      await this.prisma.edit_email_group_for_event.findMany(
         {
           where: {
             name: dataWithout?.name
           }
         }
       )
-    if (checkF) {
+    const range = autoEndRange(dataWithout?.start_date, dataWithout?.end_date)
+    const decision = classifyAutoEndDate(sameName, range.start, range.end)
+    if (decision.action === 'overlap') {
       throw new HttpException(
         {
           status:
             HttpStatus.BAD_REQUEST,
-          // error: 'มี name ซ้ำ.',
           error:
             'This name already exists.'
         },
@@ -131,7 +132,14 @@ export class ParameterEmailGroupForEventService {
       )
     }
     const emailGroupForEventCreate =
-      await this.prisma.edit_email_group_for_event.create(
+      await this.prisma.$transaction(async (tx) => {
+        if (decision.action === 'autoEnd') {
+          await tx.edit_email_group_for_event.updateMany({
+            where: {id: {in: decision.ids}},
+            data: autoEndRowData(range.start, userId)
+          })
+        }
+        return tx.edit_email_group_for_event.create(
         {
           data: {
             ...dataWithout,
@@ -161,6 +169,7 @@ export class ParameterEmailGroupForEventService {
           }
         }
       )
+      })
     for (
       let i = 0;
       i < email.length;
@@ -211,8 +220,8 @@ export class ParameterEmailGroupForEventService {
       ...dataWithout
     } = payload
 
-    const checkF =
-      await this.prisma.edit_email_group_for_event.findFirst(
+    const sameName =
+      await this.prisma.edit_email_group_for_event.findMany(
         {
           where: {
             id: {
@@ -222,12 +231,13 @@ export class ParameterEmailGroupForEventService {
           }
         }
       )
-    if (checkF) {
+    const range = autoEndRange(dataWithout?.start_date, dataWithout?.end_date)
+    const decision = classifyAutoEndDate(sameName, range.start, range.end, Number(id))
+    if (decision.action === 'overlap') {
       throw new HttpException(
         {
           status:
             HttpStatus.BAD_REQUEST,
-          // error: 'มี name ซ้ำ.',
           error:
             'This name already exists.'
         },
@@ -235,7 +245,14 @@ export class ParameterEmailGroupForEventService {
       )
     }
     const emailGroupForEventEdit =
-      await this.prisma.edit_email_group_for_event.update(
+      await this.prisma.$transaction(async (tx) => {
+        if (decision.action === 'autoEnd') {
+          await tx.edit_email_group_for_event.updateMany({
+            where: {id: {in: decision.ids}},
+            data: autoEndRowData(range.start, userId)
+          })
+        }
+        return tx.edit_email_group_for_event.update(
         {
           where: {
             id: Number(id)
@@ -268,6 +285,7 @@ export class ParameterEmailGroupForEventService {
           }
         }
       )
+      })
 
     await this.prisma.edit_email_group_for_event_match.deleteMany(
       {

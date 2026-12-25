@@ -1,10 +1,16 @@
+type hvWeightedSums = {
+  sumVi: number | null;
+  sumHvMultiplyVi: number | null;
+  sumSgMultiplyVi: number | null;
+};
+
 type timeShowDataType = {
   time: string;
   value: number | null;
   valueMmscfd: number | null;
   valuePerHour: number | null;
   valueMmscfh: number | null;
-  heatingValueFromNomList?: {sumHvMultiplyVi: number, sumVi: number, eachHour?: Map<number, {sumVi: number, sumHvMultiplyVi: number, sumSgMultiplyVi: number}>}[];
+  heatingValueFromNomList?: {sumHvMultiplyVi: number, sumVi: number, eachHour?: Map<number, hvWeightedSums>}[];
   heatingValueFromAdjust: number | null;
   volumeFromAdjust: number | null;
   energyFromAdjust?: number | null;
@@ -49,7 +55,7 @@ type groupedAdjustNomDataType = {
 }
 
 type areaHvDataType = {
-  // point: string;
+  point?: string;
   zone_text: string;
   area_text: string;
   entryExit: string;
@@ -58,11 +64,7 @@ type areaHvDataType = {
   sumSgMultiplyVi: number | null;
   eachHour?: Map<
     number,
-    {
-      sumVi: number | null;
-      sumHvMultiplyVi: number | null;
-      sumSgMultiplyVi: number | null;
-    }
+    hvWeightedSums
   > | null;
 }
 

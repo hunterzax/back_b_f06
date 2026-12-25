@@ -1,11 +1,5 @@
 import axios from 'axios'
-import {
-  HttpException,
-  HttpStatus,
-  Inject,
-  Injectable,
-  Logger
-} from '@nestjs/common'
+import {HttpException, HttpStatus, Inject, Injectable, Logger} from '@nestjs/common'
 import {PrismaService} from 'prisma/prisma.service'
 import {JwtService} from '@nestjs/jwt'
 import * as fs from 'fs'
@@ -25,15 +19,7 @@ import {Response} from 'express'
 // pdfMake.vfs = pdfFonts.vfs;
 import * as pdfMake from 'pdfmake/build/pdfmake'
 import * as isBetween from 'dayjs/plugin/isBetween'
-import {
-  getTodayEndAdd7,
-  getTodayNow,
-  getTodayNowAdd7,
-  getTodayNowYYYYMMDDDfaultAdd7,
-  getTodayStartAdd7,
-  getYearEndAdd7,
-  getYearStartAdd7
-} from 'src/common/utils/date.util'
+import {getTodayEndAdd7, getTodayNow, getTodayNowAdd7, getTodayNowYYYYMMDDDfaultAdd7, getTodayStartAdd7, getYearEndAdd7, getYearStartAdd7} from 'src/common/utils/date.util'
 import * as archiver from 'archiver'
 import * as nodemailer from 'nodemailer'
 import JSZip from 'jszip'
@@ -44,21 +30,13 @@ import {join} from 'path'
 dayjs.extend(isBetween)
 dayjs.extend(utc)
 dayjs.extend(timezone)
-dayjs.extend(
-  customParseFormat
-)
+dayjs.extend(customParseFormat)
 dayjs.extend(isSameOrAfter)
 dayjs.extend(buddhistEra)
 
-const logger = new Logger(
-  'EmailPermissionUtil'
-)
+const logger = new Logger('EmailPermissionUtil')
 
-export async function emailGetpermissionEmailShipperGroupEmail(
-  shipper: any,
-  prisma: any,
-  menus_id: any
-) {
+export async function emailGetpermissionEmailShipperGroupEmail(shipper: any, prisma: any, menus_id: any) {
   // 1. Capacity Management ---> menu_id 49
   // 2. Planning --> menu_id 44
   // 3. Nomination --> menu_id 61
@@ -66,365 +44,262 @@ export async function emailGetpermissionEmailShipperGroupEmail(
   // 5. Balancing --> menu_id 87
   // 6. Event --> menu_id 105
 
-  const shipperGroupEmailArr =
-    await prisma.group.findMany(
-      {
-        where: {
-          id: {
-            in: shipper
-          }
-        },
-        select: {
-          id: true,
-          email: true
-        },
-        orderBy: {
-          id: 'asc'
-        }
+  const shipperGroupEmailArr = await prisma.group.findMany({
+    where: {
+      id: {
+        in: shipper
       }
-    )
-  return shipperGroupEmailArr?.map(
-    (e: any) => e?.email
-  )
+    },
+    select: {
+      id: true,
+      email: true
+    },
+    orderBy: {
+      id: 'asc'
+    }
+  })
+  return shipperGroupEmailArr?.map((e: any) => e?.email)
 }
 
-export async function emailGetpermissionEmailShipper(
-  shipper: any,
-  prisma: any,
-  menus_id: any
-) {
+export async function emailGetpermissionEmailShipper(shipper: any, prisma: any, menus_id: any) {
   // 1. Capacity Management ---> menu_id 49
   // 2. Planning --> menu_id 44
   // 3. Nomination --> menu_id 61
   // 4. Allocation --> menu_id 80
   // 5. Balancing --> menu_id 87
   // 6. Event --> menu_id 105
-  const shipperEmailArr =
-    await prisma.account.findMany(
-      {
-        where: {
-          account_manage: {
+  const shipperEmailArr = await prisma.account.findMany({
+    where: {
+      status: true, // https://app.clickup.com/t/9018502823/86ey6nyae
+      account_manage: {
+        some: {
+          group: {
+            id: {
+              in: shipper
+            }
+          },
+          account_role: {
             some: {
-              group: {
-                id: {
-                  in: shipper
-                }
-              },
-              account_role: {
-                some: {
-                  role: {
-                    menus_config:
-                      {
-                        some: {
-                          menus_id:
-                            menus_id ||
-                            0,
-                          f_noti_email: 1
-                        }
-                      }
+              role: {
+                menus_config: {
+                  some: {
+                    menus_id: menus_id || 0,
+                    f_noti_email: 1
                   }
                 }
               }
             }
           }
-        },
-        select: {
-          id: true,
-          email: true,
-          first_name: true,
-          last_name: true,
-          telephone: true,
-          account_manage: {
+        }
+      }
+    },
+    select: {
+      id: true,
+      email: true,
+      first_name: true,
+      last_name: true,
+      telephone: true,
+      account_manage: {
+        include: {
+          account_role: {
             include: {
-              account_role: {
-                include: {
-                  role: true
-                }
-              }
+              role: true
             }
           }
-        },
-        orderBy: {
-          id: 'asc'
         }
       }
-    )
-  return shipperEmailArr?.map(
-    (e: any) => e?.email
-  )
+    },
+    orderBy: {
+      id: 'asc'
+    }
+  })
+  return shipperEmailArr?.map((e: any) => e?.email)
 }
 
-export async function emailGetpermissionEmailTSO(
-  prisma: any,
-  menus_id: any
-) {
+export async function emailGetpermissionEmailTSO(prisma: any, menus_id: any) {
   // 1. Capacity Management ---> menu_id 49
   // 2. Planning --> menu_id 44
   // 3. Nomination --> menu_id 61
   // 4. Allocation --> menu_id 80
   // 5. Balancing --> menu_id 87
   // 6. Event --> menu_id 105
-  const tsoEmailArr =
-    await prisma.account.findMany(
-      {
-        where: {
-          account_manage: {
+  const tsoEmailArr = await prisma.account.findMany({
+    where: {
+      status: true, // https://app.clickup.com/t/9018502823/86ey6nyae
+      account_manage: {
+        some: {
+          account_role: {
             some: {
-              account_role: {
-                some: {
-                  role: {
-                    user_type_id: 2,
-                    menus_config:
-                      {
-                        some: {
-                          menus_id:
-                            menus_id ||
-                            0,
-                          f_noti_email: 1
-                        }
-                      }
+              role: {
+                user_type_id: 2,
+                menus_config: {
+                  some: {
+                    menus_id: menus_id || 0,
+                    f_noti_email: 1
                   }
                 }
               }
             }
           }
-        },
-        select: {
-          id: true,
-          email: true,
-          first_name: true,
-          last_name: true,
-          telephone: true,
-          account_manage: {
+        }
+      }
+    },
+    select: {
+      id: true,
+      email: true,
+      first_name: true,
+      last_name: true,
+      telephone: true,
+      account_manage: {
+        include: {
+          account_role: {
             include: {
-              account_role: {
-                include: {
-                  role: true
-                }
-              }
+              role: true
             }
           }
-        },
-        orderBy: {
-          id: 'asc'
         }
       }
-    )
-  return tsoEmailArr?.map(
-    (e: any) => e?.email
-  )
+    },
+    orderBy: {
+      id: 'asc'
+    }
+  })
+  return tsoEmailArr?.map((e: any) => e?.email)
 }
 
-export async function emailGetpermissionEmail(
-  prisma: any,
-  menus_id: any
-) {
+export async function emailGetpermissionEmail(prisma: any, menus_id: any) {
   // 1. Capacity Management ---> menu_id 49
   // 2. Planning --> menu_id 44
   // 3. Nomination --> menu_id 61
   // 4. Allocation --> menu_id 80
   // 5. Balancing --> menu_id 87
   // 6. Event --> menu_id 105
-  const shipperEmailArr =
-    await prisma.account?.findMany(
-      {
-        where: {
-          account_manage: {
+  const shipperEmailArr = await prisma.account?.findMany({
+    where: {
+      status: true, // https://app.clickup.com/t/9018502823/86ey6nyae
+      account_manage: {
+        some: {
+          account_role: {
             some: {
-              account_role: {
-                some: {
-                  role: {
-                    menus_config:
-                      {
-                        some: {
-                          menus_id:
-                            Number(
-                              menus_id
-                            ),
-                          f_noti_email: 1
-                        }
-                      }
+              role: {
+                menus_config: {
+                  some: {
+                    menus_id: Number(menus_id),
+                    f_noti_email: 1
                   }
                 }
               }
             }
           }
-        },
-        select: {
-          email: true
         }
       }
-    )
-  return shipperEmailArr?.map(
-    (e: any) => e?.email
-  )
+    },
+    select: {
+      email: true
+    }
+  })
+  return shipperEmailArr?.map((e: any) => e?.email)
 }
 
-export async function emailGetpermissionEmailByGroupName(
-  prisma: any,
-  menus_id: any,
-  name: any
-) {
+export async function emailGetpermissionEmailByGroupName(prisma: any, menus_id: any, name: any) {
   // 1. Capacity Management ---> menu_id 49
   // 2. Planning --> menu_id 44
   // 3. Nomination --> menu_id 61
   // 4. Allocation --> menu_id 80
   // 5. Balancing --> menu_id 87
   // 6. Event --> menu_id 105
-  const shipperEmailArr =
-    await prisma.account?.findMany(
-      {
-        where: {
-          account_manage: {
+  const shipperEmailArr = await prisma.account?.findMany({
+    where: {
+      status: true, // https://app.clickup.com/t/9018502823/86ey6nyae
+      account_manage: {
+        some: {
+          group: {
+            name: name
+          },
+          account_role: {
             some: {
-              group: {
-                name: name
-              },
-              account_role: {
-                some: {
-                  role: {
-                    menus_config:
-                      {
-                        some: {
-                          menus_id:
-                            Number(
-                              menus_id
-                            ),
-                          f_noti_email: 1
-                        }
-                      }
+              role: {
+                menus_config: {
+                  some: {
+                    menus_id: Number(menus_id),
+                    f_noti_email: 1
                   }
                 }
               }
             }
           }
-        },
-        select: {
-          email: true
         }
       }
-    )
-  return shipperEmailArr?.map(
-    (e: any) => e?.email
-  )
+    },
+    select: {
+      email: true
+    }
+  })
+  return shipperEmailArr?.map((e: any) => e?.email)
 }
 
-export async function emailNotificationDAM(
-  prisma: any = null,
-  activity_id: any = 0
-) {
-  const find =
-    await prisma?.email_notification_management?.findFirst(
-      {
-        where: {
-          active: true,
-          activity_id: Number(
-            activity_id
-          )
-        }
-      }
-    )
+export async function emailNotificationDAM(prisma: any = null, activity_id: any = 0) {
+  const find = await prisma?.email_notification_management?.findFirst({
+    where: {
+      active: true,
+      activity_id: Number(activity_id)
+    }
+  })
   return find
 }
 
-export async function sendEmailProviderCustomDocs({
-  cc,
-  header,
-  subject,
-  sendEmail,
-  detail,
-  excelBuffer,
-  tagHTMLDetail,
-  filename,
-  contentType
-}: any) {
+export async function sendEmailProviderCustomDocs({cc, header, subject, sendEmail, detail, excelBuffer, tagHTMLDetail, filename, contentType}: any) {
   try {
-    const transporter =
-      await nodemailer.createTransport(
-        {
-          host: process.env
-            .SMTP_HOST,
-          port: Number(
-            process.env
-              .SMTP_PORT
-          ),
-          secure: false,
-          auth: {
-            user: process.env
-              .SMTP_USER,
-            pass: process.env
-              .SMTP_PASS
-          },
-          tls: {
-            rejectUnauthorized: false // Ignore self-signed certificates
-          }
-        }
-      )
+    const transporter = await nodemailer.createTransport({
+      host: process.env.SMTP_HOST,
+      port: Number(process.env.SMTP_PORT),
+      secure: false,
+      auth: {
+        user: process.env.SMTP_USER,
+        pass: process.env.SMTP_PASS
+      },
+      tls: {
+        rejectUnauthorized: false // Ignore self-signed certificates
+      }
+    })
 
-    const info =
-      await transporter.sendMail(
+    const info = await transporter.sendMail({
+      from: `<${process.env.SMTP_USER}>`,
+      to: process.env.IS_FIX_MAIL_FOR_TEST ? ['kamonchanok@nueamek.com', 'sawetchote@nueamek.com'] : sendEmail,
+      cc: process.env.IS_FIX_MAIL_FOR_TEST ? ['kamonchanok@nueamek.com', 'sawetchote@nueamek.com'] : cc || [],
+      // bcc: [],
+      subject: subject || '',
+      // attachments: excelBuffer,
+      attachments: (excelBuffer && [
         {
-          from: `<${process.env.SMTP_USER}>`,
-          to: sendEmail,
-          cc: cc || [],
-          // bcc: [],
-          subject:
-            subject || '',
-          // attachments: excelBuffer,
-          attachments:
-            (excelBuffer && [
-              {
-                filename:
-                  filename,
-                // content: responseUpFile?.file?.url,
-                content:
-                  excelBuffer,
-                contentType:
-                  contentType
-              },
-              {
-                filename:
-                  'logo-ptt.png',
-                path: join(
-                  process.cwd(),
-                  'public',
-                  'img/logo-ptt.png'
-                ),
-                cid: 'logoPtt'
-              },
-              {
-                filename:
-                  'email-img.png',
-                path: join(
-                  process.cwd(),
-                  'public',
-                  'img/email-img.png'
-                ),
-                cid: 'emailImg'
-              }
-            ]) || [
-              {
-                filename:
-                  'logo-ptt.png',
-                path: join(
-                  process.cwd(),
-                  'public',
-                  'img/logo-ptt.png'
-                ),
-                cid: 'logoPtt'
-              },
-              {
-                filename:
-                  'email-img.png',
-                path: join(
-                  process.cwd(),
-                  'public',
-                  'img/email-img.png'
-                ),
-                cid: 'emailImg'
-              }
-            ],
-          html: `<!DOCTYPE html>
+          filename: filename,
+          // content: responseUpFile?.file?.url,
+          content: excelBuffer,
+          contentType: contentType
+        },
+        {
+          filename: 'logo-ptt.png',
+          path: join(process.cwd(), 'public', 'img/logo-ptt.png'),
+          cid: 'logoPtt'
+        },
+        {
+          filename: 'email-img.png',
+          path: join(process.cwd(), 'public', 'img/email-img.png'),
+          cid: 'emailImg'
+        }
+      ]) || [
+        {
+          filename: 'logo-ptt.png',
+          path: join(process.cwd(), 'public', 'img/logo-ptt.png'),
+          cid: 'logoPtt'
+        },
+        {
+          filename: 'email-img.png',
+          path: join(process.cwd(), 'public', 'img/email-img.png'),
+          cid: 'emailImg'
+        }
+      ],
+      html: `<!DOCTYPE html>
                 <html lang="en">
                     <head>
                         <meta charset="UTF-8">
@@ -494,14 +369,10 @@ export async function sendEmailProviderCustomDocs({
                         </div>
                     </body>
                 </html>`
-        }
-      )
+    })
 
     return info
   } catch (error) {
-    logger.error(
-      'error : ',
-      error
-    )
+    logger.error('error : ', error)
   }
 }

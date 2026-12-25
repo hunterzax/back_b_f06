@@ -1156,7 +1156,12 @@ export class SubmissionFileRefactoredService {
 
           const ckflagEmtry = [day1Ck, day2Ck, day3Ck, day4Ck, day5Ck, day6Ck, day7Ck].every((item) => item === null)
           if (ckflagEmtry) {
+            if(pointIdCk) {
+              messageError.push(`${pointIdCk} values are missing. Please provide at least one valid entry`)
+            }
+            else {
             flagEmtry = true
+          }
           }
 
           fullDataRow.push({
@@ -1227,26 +1232,26 @@ export class SubmissionFileRefactoredService {
               const contractEndDate = dayjs(contractCodeName.terminate_date ?? contractCodeName.extend_deadline ?? contractCodeName.contract_end_date).tz('Asia/Bangkok')
 
               const d0 = checkNominationPointArr?.includes(sheet1?.data[3][14])
-              if (!d0 && sheet1?.data[i][14]) notDateArr.push(sheet1?.data[3][14]) // วันไม่มีตรงใน week และ ค่าไม่ว่าง ไม่ให้เอาเข้า
-              else if(d0 && !sheet1?.data[i][14] && sundayDayjs.isAfter(contractStart) && sundayDayjs.isBefore(contractEndDate)) notValueArr.push(sheet1?.data[3][14]) // วันมีตรงใน week และ ค่าว่าง ไม่ให้เอาเข้า
+              if (!d0 && day1Ck) notDateArr.push(sheet1?.data[3][14]) // วันไม่มีตรงใน week และ ค่าไม่ว่าง ไม่ให้เอาเข้า
+              else if(d0 && !day1Ck && sundayDayjs.isSameOrAfter(contractStart) && sundayDayjs.isBefore(contractEndDate)) notValueArr.push(sheet1?.data[3][14]) // วันมีตรงใน week และ ค่าว่าง ไม่ให้เอาเข้า
               const d1 = checkNominationPointArr?.includes(sheet1?.data[3][15])
-              if (!d1 && sheet1?.data[i][15]) notDateArr.push(sheet1?.data[3][15]) // วันไม่มีตรงใน week และ ค่าไม่ว่าง ไม่ให้เอาเข้า
-              else if(d1 && !sheet1?.data[i][15] && mondayDayjs.isAfter(contractStart) && mondayDayjs.isBefore(contractEndDate)) notValueArr.push(sheet1?.data[3][15]) // วันมีตรงใน week และ ค่าว่าง ไม่ให้เอาเข้า
+              if (!d1 && day2Ck) notDateArr.push(sheet1?.data[3][15]) // วันไม่มีตรงใน week และ ค่าไม่ว่าง ไม่ให้เอาเข้า
+              else if(d1 && !day2Ck && mondayDayjs.isSameOrAfter(contractStart) && mondayDayjs.isBefore(contractEndDate)) notValueArr.push(sheet1?.data[3][15]) // วันมีตรงใน week และ ค่าว่าง ไม่ให้เอาเข้า
               const d2 = checkNominationPointArr?.includes(sheet1?.data[3][16])
-              if (!d2 && sheet1?.data[i][16]) notDateArr.push(sheet1?.data[3][16]) // วันไม่มีตรงใน week และ ค่าไม่ว่าง ไม่ให้เอาเข้า
-              else if(d2 && !sheet1?.data[i][16] && tuesdayDayjs.isAfter(contractStart) && tuesdayDayjs.isBefore(contractEndDate)) notValueArr.push(sheet1?.data[3][16]) // วันมีตรงใน week และ ค่าว่าง ไม่ให้เอาเข้า
+              if (!d2 && day3Ck) notDateArr.push(sheet1?.data[3][16]) // วันไม่มีตรงใน week และ ค่าไม่ว่าง ไม่ให้เอาเข้า
+              else if(d2 && !day3Ck && tuesdayDayjs.isSameOrAfter(contractStart) && tuesdayDayjs.isBefore(contractEndDate)) notValueArr.push(sheet1?.data[3][16]) // วันมีตรงใน week และ ค่าว่าง ไม่ให้เอาเข้า
               const d3 = checkNominationPointArr?.includes(sheet1?.data[3][17])
-              if (!d3 && sheet1?.data[i][17]) notDateArr.push(sheet1?.data[3][17]) // วันไม่มีตรงใน week และ ค่าไม่ว่าง ไม่ให้เอาเข้า
-              else if(d3 && !sheet1?.data[i][17] && wednesdayDayjs.isAfter(contractStart) && wednesdayDayjs.isBefore(contractEndDate)) notValueArr.push(sheet1?.data[3][17]) // วันมีตรงใน week และ ค่าว่าง ไม่ให้เอาเข้า
+              if (!d3 && day4Ck) notDateArr.push(sheet1?.data[3][17]) // วันไม่มีตรงใน week และ ค่าไม่ว่าง ไม่ให้เอาเข้า
+              else if(d3 && !day4Ck && wednesdayDayjs.isSameOrAfter(contractStart) && wednesdayDayjs.isBefore(contractEndDate)) notValueArr.push(sheet1?.data[3][17]) // วันมีตรงใน week และ ค่าว่าง ไม่ให้เอาเข้า
               const d4 = checkNominationPointArr?.includes(sheet1?.data[3][18])
-              if (!d4 && sheet1?.data[i][18]) notDateArr.push(sheet1?.data[3][18]) // วันไม่มีตรงใน week และ ค่าไม่ว่าง ไม่ให้เอาเข้า
-              else if(d4 && !sheet1?.data[i][18] && thursdayDayjs.isAfter(contractStart) && thursdayDayjs.isBefore(contractEndDate)) notValueArr.push(sheet1?.data[3][18]) // วันมีตรงใน week และ ค่าว่าง ไม่ให้เอาเข้า
+              if (!d4 && day5Ck) notDateArr.push(sheet1?.data[3][18]) // วันไม่มีตรงใน week และ ค่าไม่ว่าง ไม่ให้เอาเข้า
+              else if(d4 && !day5Ck && thursdayDayjs.isSameOrAfter(contractStart) && thursdayDayjs.isBefore(contractEndDate)) notValueArr.push(sheet1?.data[3][18]) // วันมีตรงใน week และ ค่าว่าง ไม่ให้เอาเข้า
               const d5 = checkNominationPointArr?.includes(sheet1?.data[3][19])
-              if (!d5 && sheet1?.data[i][19]) notDateArr.push(sheet1?.data[3][19]) // วันไม่มีตรงใน week และ ค่าไม่ว่าง ไม่ให้เอาเข้า
-              else if(d5 && !sheet1?.data[i][19] && fridayDayjs.isAfter(contractStart) && fridayDayjs.isBefore(contractEndDate)) notValueArr.push(sheet1?.data[3][19]) // วันมีตรงใน week และ ค่าว่าง ไม่ให้เอาเข้า
+              if (!d5 && day6Ck) notDateArr.push(sheet1?.data[3][19]) // วันไม่มีตรงใน week และ ค่าไม่ว่าง ไม่ให้เอาเข้า
+              else if(d5 && !day6Ck && fridayDayjs.isSameOrAfter(contractStart) && fridayDayjs.isBefore(contractEndDate)) notValueArr.push(sheet1?.data[3][19]) // วันมีตรงใน week และ ค่าว่าง ไม่ให้เอาเข้า
               const d6 = checkNominationPointArr?.includes(sheet1?.data[3][20])
-              if (!d6 && sheet1?.data[i][20]) notDateArr.push(sheet1?.data[3][20]) // วันไม่มีตรงใน week และ ค่าไม่ว่าง ไม่ให้เอาเข้า
-              else if(d6 && !sheet1?.data[i][20] && saturdayDayjs.isAfter(contractStart) && saturdayDayjs.isBefore(contractEndDate)) notValueArr.push(sheet1?.data[3][20]) // วันมีตรงใน week และ ค่าว่าง ไม่ให้เอาเข้า
+              if (!d6 && day7Ck) notDateArr.push(sheet1?.data[3][20]) // วันไม่มีตรงใน week และ ค่าไม่ว่าง ไม่ให้เอาเข้า
+              else if(d6 && !day7Ck && saturdayDayjs.isSameOrAfter(contractStart) && saturdayDayjs.isBefore(contractEndDate)) notValueArr.push(sheet1?.data[3][20]) // วันมีตรงใน week และ ค่าว่าง ไม่ให้เอาเข้า
 
               if (notDateArr.length > 0) {
                 const nomName = sheet1?.data[i][3] || pointIdCk
@@ -1265,7 +1270,7 @@ export class SubmissionFileRefactoredService {
                 //   HttpStatus.FORBIDDEN
                 // )
               }
-              if(notValueArr.length > 0) {
+              if(notValueArr.length > 0 && !ckflagEmtry) {
                 const nomName = sheet1?.data[i][3] || pointIdCk
                 if(notValueArr.length > 1) {
                   messageError.push(`${nomName} can not be blank on Gas Day ${notValueArr[0]} - ${notValueArr[notValueArr.length - 1]}.`)
@@ -1495,13 +1500,13 @@ export class SubmissionFileRefactoredService {
               // });
 
               // R : Validate File Daily/Weekly > เคสที่เอา Limit Concept Point ของ Shipper รายนั้นออก ต้องไม่สามารถเอาไฟล์ที่มี concept point นั้นเข้าระบบได้ https://app.clickup.com/t/86etzcgza
-              const findConcept = conceptPoint?.filter((f: any) => f?.concept_point === sheet1?.data?.[i]?.[3] || f?.concept_point === sheet1?.data?.[i]?.[4] || f?.concept_point === sheet1?.data?.[i]?.[5])
+              const findConcept = conceptPoint?.filter((f: any) => f?.concept_point === pointIdCk)
               let findNonTpa = undefined;
 
               if ((findConcept?.length ?? 0) < 1) {
-                findNonTpa = nonTpa?.find((f: any) => f.non_tpa_point_name === sheet1?.data?.[i]?.[3] || f.non_tpa_point_name === sheet1?.data?.[i]?.[4] || f.non_tpa_point_name === sheet1?.data?.[i]?.[5])
+                findNonTpa = nonTpa?.find((f: any) => f.non_tpa_point_name === pointIdCk)
                 if (!!!findNonTpa) {
-                messageError.push(`Concept Point [${sheet1?.data[i][3] || sheet1?.data[i][4] || sheet1?.data[i][5]}] is inactivated.`)
+                  messageError.push(`Concept Point [${pointIdCk}] is inactivated.`)
                 }
                 // else{
                 //   messageError.push(`Types for ${sheet1?.data[i][3] || sheet1?.data[i][4] || sheet1?.data[i][5]} do not match the settings in DAM > Non-TPA.`)
@@ -1515,7 +1520,7 @@ export class SubmissionFileRefactoredService {
                 //   HttpStatus.FORBIDDEN
                 // )
               } else if (!(findConcept ?? []).some((f: any) => f?.limit_concept_point?.some((f: any) => f?.group?.id_name === shipper?.id_name))) {
-                messageError.push(`No permission for this Concept Point ${sheet1?.data[i][3] || sheet1?.data[i][4] || sheet1?.data[i][5]}, Please set the limit first.`)
+                messageError.push(`No permission for this Concept Point ${pointIdCk}, Please set the limit first.`)
 
                 // throw new HttpException(
                 //   {
@@ -1524,6 +1529,74 @@ export class SubmissionFileRefactoredService {
                 //   },
                 //   HttpStatus.FORBIDDEN
                 // )
+              }
+              else{
+                const checkConceptPointArr = findConcept
+                  ?.flatMap((date_: any) => {
+                    const startDam = dayjs(date_?.start_date).isBefore(sundayDayjs) ? sheet1?.data[3][14] : dayjs(date_?.start_date)?.format('DD/MM/YYYY')
+                    const endDam = !!date_?.end_date ? dayjs(date_?.end_date)?.format('DD/MM/YYYY') : sheet1?.data[3][20]
+
+                    const start = dayjs(startDam, 'DD/MM/YYYY')
+                    const end = dayjs(endDam, 'DD/MM/YYYY')
+
+                    const dates: string[] = []
+
+                    let current = start
+                    while (current.isSameOrBefore(end)) {
+                      dates.push(current.format('DD/MM/YYYY'))
+                      current = current.add(1, 'day')
+                    }
+                    return dates
+                  })
+                
+                if (checkConceptPointArr?.length > 0) {
+                  let notDateArr = []
+                  let notValueArr = []
+
+                  const contractStart = dayjs(contractCodeName.contract_start_date).tz('Asia/Bangkok')
+                  const contractEndDate = dayjs(contractCodeName.terminate_date ?? contractCodeName.extend_deadline ?? contractCodeName.contract_end_date).tz('Asia/Bangkok')
+
+                  const d0 = checkConceptPointArr?.includes(sheet1?.data[3][14])
+                  if (!d0 && day1Ck) notDateArr.push(sheet1?.data[3][14]) // วันไม่มีตรงใน week และ ค่าไม่ว่าง ไม่ให้เอาเข้า
+                  else if(d0 && !day1Ck && sundayDayjs.isSameOrAfter(contractStart) && sundayDayjs.isBefore(contractEndDate)) notValueArr.push(sheet1?.data[3][14]) // วันมีตรงใน week และ ค่าว่าง ไม่ให้เอาเข้า
+                  const d1 = checkConceptPointArr?.includes(sheet1?.data[3][15])
+                  if (!d1 && day2Ck) notDateArr.push(sheet1?.data[3][15]) // วันไม่มีตรงใน week และ ค่าไม่ว่าง ไม่ให้เอาเข้า
+                  else if(d1 && !day2Ck && mondayDayjs.isSameOrAfter(contractStart) && mondayDayjs.isBefore(contractEndDate)) notValueArr.push(sheet1?.data[3][15]) // วันมีตรงใน week และ ค่าว่าง ไม่ให้เอาเข้า
+                  const d2 = checkConceptPointArr?.includes(sheet1?.data[3][16])
+                  if (!d2 && day3Ck) notDateArr.push(sheet1?.data[3][16]) // วันไม่มีตรงใน week และ ค่าไม่ว่าง ไม่ให้เอาเข้า
+                  else if(d2 && !day3Ck && tuesdayDayjs.isSameOrAfter(contractStart) && tuesdayDayjs.isBefore(contractEndDate)) notValueArr.push(sheet1?.data[3][16]) // วันมีตรงใน week และ ค่าว่าง ไม่ให้เอาเข้า
+                  const d3 = checkConceptPointArr?.includes(sheet1?.data[3][17])
+                  if (!d3 && day4Ck) notDateArr.push(sheet1?.data[3][17]) // วันไม่มีตรงใน week และ ค่าไม่ว่าง ไม่ให้เอาเข้า
+                  else if(d3 && !day4Ck && wednesdayDayjs.isSameOrAfter(contractStart) && wednesdayDayjs.isBefore(contractEndDate)) notValueArr.push(sheet1?.data[3][17]) // วันมีตรงใน week และ ค่าว่าง ไม่ให้เอาเข้า
+                  const d4 = checkConceptPointArr?.includes(sheet1?.data[3][18])
+                  if (!d4 && day5Ck) notDateArr.push(sheet1?.data[3][18]) // วันไม่มีตรงใน week และ ค่าไม่ว่าง ไม่ให้เอาเข้า
+                  else if(d4 && !day5Ck && thursdayDayjs.isSameOrAfter(contractStart) && thursdayDayjs.isBefore(contractEndDate)) notValueArr.push(sheet1?.data[3][18]) // วันมีตรงใน week และ ค่าว่าง ไม่ให้เอาเข้า
+                  const d5 = checkConceptPointArr?.includes(sheet1?.data[3][19])
+                  if (!d5 && day6Ck) notDateArr.push(sheet1?.data[3][19]) // วันไม่มีตรงใน week และ ค่าไม่ว่าง ไม่ให้เอาเข้า
+                  else if(d5 && !day6Ck && fridayDayjs.isSameOrAfter(contractStart) && fridayDayjs.isBefore(contractEndDate)) notValueArr.push(sheet1?.data[3][19]) // วันมีตรงใน week และ ค่าว่าง ไม่ให้เอาเข้า
+                  const d6 = checkConceptPointArr?.includes(sheet1?.data[3][20])
+                  if (!d6 && day7Ck) notDateArr.push(sheet1?.data[3][20]) // วันไม่มีตรงใน week และ ค่าไม่ว่าง ไม่ให้เอาเข้า
+                  else if(d6 && !day7Ck && saturdayDayjs.isSameOrAfter(contractStart) && saturdayDayjs.isBefore(contractEndDate)) notValueArr.push(sheet1?.data[3][20]) // วันมีตรงใน week และ ค่าว่าง ไม่ให้เอาเข้า
+
+                  if (notDateArr.length > 0) {
+                    if(notDateArr.length > 1) {
+                      messageError.push(`${pointIdCk} is not activated on Gas Day ${notDateArr[0]} - ${notDateArr[notDateArr.length - 1]} Please leave this field blank for that date.`)
+                    }
+                    else{
+                      messageError.push(`${pointIdCk} is not activated on Gas Day ${notDateArr[0]} Please leave this field blank for that date.`)
+                    }
+                  }
+                  if(notValueArr.length > 0 && !ckflagEmtry) {
+                    if(notValueArr.length > 1) {
+                      messageError.push(`${pointIdCk} can not be blank on Gas Day ${notValueArr[0]} - ${notValueArr[notValueArr.length - 1]}.`)
+                    }
+                    else{
+                      messageError.push(`${pointIdCk} can not be blank on Gas Day ${notValueArr[0]}.`)
+                    }
+                  }
+                } else {
+                  messageError.push(`${pointIdCk} is not activated on Gas Day ${sheet1?.data[3][14]} - ${sheet1?.data[3][20]} Please leave this field blank for that date.`)
+                }
               }
 
               if(!!!findNonTpa){

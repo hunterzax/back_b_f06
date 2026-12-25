@@ -189,7 +189,7 @@ export class WaitingListService {
 
   async getAllocationFromAllocationService(userId: any, shipper: string[], startDate?: string, endDate?: string) {
     try {
-      let result = await this.allocationService.allocationManagementFromAllocationReport(
+      let result = await this.allocationService.allocationManagementWithNomValue(
         {
           start_date: startDate,
           end_date: endDate,

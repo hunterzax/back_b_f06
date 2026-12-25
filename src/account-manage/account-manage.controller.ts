@@ -169,16 +169,36 @@ export class AccountManageController {
       if (pttdcEnv.includes(env)) {
         await providerNotiInapp('login', 'clear login', [email], 1, 1, this.prisma)
       }
-      return {
-        account: account,
-        tac: await this.accountManageTandCService.tAndCOn(),
-        token: await this.accountManageService.genToken({
+
+      const token_ = await this.accountManageService.genToken({
           sub: user?.id,
           first_name: user?.first_name,
           last_name: user?.last_name,
           username: email,
           type: 'access'
         })
+
+      const decoded = this.accountManageService.deToken(token_)
+      const iat = decoded?.iat
+      const issuedAt = iat ? new Date(iat * 1000) : null
+
+      // console.log('user?.id:', user?.id)
+      // console.log('iat:', iat)
+      // console.log('issuedAt:', issuedAt) 
+
+      await this.prisma.account.updateMany({
+        where:{
+          id:user?.id
+        },
+        data:{
+          token_date: issuedAt
+        }
+      })
+
+      return {
+        account: account,
+        tac: await this.accountManageTandCService.tAndCOn(),
+        token: token_
       }
     }
   }

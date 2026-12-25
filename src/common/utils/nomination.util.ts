@@ -124,6 +124,316 @@ function aggregateHistoryBvw10Ra6Vi(
     }, createBvw10Ra6ViAggregate());
 }
 
+type findHvFromEntryArgs = {
+  prisma: PrismaService;
+  targetArea: string;
+  gasDate: Date;
+  dataList: queryShipperNominationFileWithRelationsForCal[];
+};
+
+function entryAreaKey(zone: unknown, area: unknown) {
+  return `${`${zone}`.trim().toLowerCase()}-${`${area}`.trim().toLowerCase()}`;
+}
+
+function entryPointKey(zone: unknown, area: unknown, point: unknown) {
+  return `${entryAreaKey(zone, area)}-${`${point}`.trim().toLowerCase()}`;
+}
+
+function applyViHvSg(target: hvWeightedSums, vi: number | null, hv: number | null, sg: number | null) {
+  if (target.sumVi != null) {
+    if (vi != null) {
+      target.sumVi = parseToNumber6Decimal(target.sumVi + vi);
+    }
+  } else {
+    target.sumVi = vi;
+  }
+
+  if (target.sumHvMultiplyVi != null) {
+    if (hv != null || vi != null) {
+      target.sumHvMultiplyVi = parseToNumber6Decimal(target.sumHvMultiplyVi + parseToNumber6Decimal((hv ?? 0) * (vi ?? 0)));
+    }
+  } else {
+    target.sumHvMultiplyVi = (hv == null && vi == null) ? null : parseToNumber6Decimal((hv ?? 0) * (vi ?? 0));
+  }
+
+  if (target.sumSgMultiplyVi != null) {
+    if (sg != null || vi != null) {
+      target.sumSgMultiplyVi = parseToNumber6Decimal(target.sumSgMultiplyVi + parseToNumber6Decimal((sg ?? 0) * (vi ?? 0)));
+    }
+  } else {
+    target.sumSgMultiplyVi = (sg == null && vi == null) ? null : parseToNumber6Decimal((sg ?? 0) * (vi ?? 0));
+  }
+}
+
+function bucketFromViHvSg(vi: number | null, hv: number | null, sg: number | null): hvWeightedSums {
+  const bucket: hvWeightedSums = {
+    sumVi: null,
+    sumHvMultiplyVi: null,
+    sumSgMultiplyVi: null,
+  };
+  applyViHvSg(bucket, vi, hv, sg);
+  return bucket;
+}
+
+function upsertEntryHv(
+  result: Map<string, areaHvDataType>,
+  key: string,
+  identity: { zone_text: string; area_text: string; entryExit: string; point?: string },
+  nominationTypeId: number,
+  nominationRowJsonDataTemp: any,
+  vi: number | null,
+  hv: number | null,
+  sg: number | null,
+  h1Key: number,
+) {
+  if (result.has(key)) {
+    const exist = result.get(key);
+    applyViHvSg(exist, vi, hv, sg);
+    exist.eachHour?.forEach((eachHourItem, hourKey) => {
+      const viEachHour = nominationTypeId == 2
+        ? (vi == null ? null : divideTo6Decimal(vi, 24))
+        : readNomFromJsonAs6Decimal(nominationRowJsonDataTemp, `${h1Key + hourKey}`);
+      applyViHvSg(eachHourItem, viEachHour, hv, sg);
+    });
+    result.set(key, exist);
+    return;
+  }
+
+  const eachHour = new Map<number, hvWeightedSums>();
+  if (nominationTypeId == 2) {
+    const viEachHour = vi == null ? null : divideTo6Decimal(vi, 24);
+    for (let i = 0; i < 24; i++) {
+      eachHour.set(i, bucketFromViHvSg(viEachHour, hv, sg));
+    }
+  } else {
+    for (let i = 0; i < 24; i++) {
+      const viEachHour = readNomFromJsonAs6Decimal(nominationRowJsonDataTemp, `${h1Key + i}`);
+      eachHour.set(i, bucketFromViHvSg(viEachHour, hv, sg));
+    }
+  }
+
+  const totals = bucketFromViHvSg(vi, hv, sg);
+  const created: areaHvDataType = {
+    zone_text: identity.zone_text,
+    area_text: identity.area_text,
+    entryExit: identity.entryExit,
+    sumVi: totals.sumVi,
+    sumHvMultiplyVi: totals.sumHvMultiplyVi,
+    sumSgMultiplyVi: totals.sumSgMultiplyVi,
+    eachHour,
+  };
+  if (identity.point !== undefined) {
+    created.point = identity.point;
+  }
+  result.set(key, created);
+}
+
+function addNullableSums(target: hvWeightedSums, source: hvWeightedSums) {
+  if (target.sumVi != null) {
+    if (source.sumVi != null) {
+      target.sumVi = parseToNumber6Decimal(target.sumVi + source.sumVi);
+    }
+  } else {
+    target.sumVi = source.sumVi;
+  }
+
+  if (target.sumHvMultiplyVi != null) {
+    if (source.sumHvMultiplyVi != null) {
+      target.sumHvMultiplyVi = parseToNumber6Decimal(target.sumHvMultiplyVi + source.sumHvMultiplyVi);
+    }
+  } else {
+    target.sumHvMultiplyVi = source.sumHvMultiplyVi;
+  }
+
+  if (target.sumSgMultiplyVi != null) {
+    if (source.sumSgMultiplyVi != null) {
+      target.sumSgMultiplyVi = parseToNumber6Decimal(target.sumSgMultiplyVi + source.sumSgMultiplyVi);
+    }
+  } else {
+    target.sumSgMultiplyVi = source.sumSgMultiplyVi;
+  }
+}
+
+function mergeHvData(target: areaHvDataType, source: areaHvDataType) {
+  addNullableSums(target, source);
+  const sourceHours = source.eachHour;
+  target.eachHour?.forEach((eachHourItem, hourKey) => {
+    const sourceHour = sourceHours.get(hourKey);
+    addNullableSums(eachHourItem, {
+      sumVi: sourceHour?.sumVi,
+      sumHvMultiplyVi: sourceHour?.sumHvMultiplyVi,
+      sumSgMultiplyVi: sourceHour?.sumSgMultiplyVi,
+    });
+  });
+}
+
+function mergeOwnerAreaHv(
+  result: Map<string, areaHvDataType>,
+  ownerAreas: { name: string }[] | undefined,
+  zoneName: string,
+): areaHvDataType | null {
+  let merged: areaHvDataType | null = null;
+  (ownerAreas || []).map(ownerArea => {
+    const key = `${zoneName}-${`${ownerArea.name}`.trim().toLowerCase()}`;
+    const exist = result.get(key);
+    if (merged) {
+      mergeHvData(merged, exist);
+    } else {
+      merged = exist;
+    }
+  });
+  return merged;
+}
+
+function buildEastWestBlendedHv({
+  zone,
+  area,
+  entryExit,
+  eastData,
+  westData,
+  eastFlow,
+  westFlow,
+}: {
+  zone: string;
+  area: string;
+  entryExit: string;
+  eastData: areaHvDataType | null;
+  westData: areaHvDataType | null;
+  eastFlow: bvw10Ra6ViAggregateType;
+  westFlow: bvw10Ra6ViAggregateType;
+}): areaHvDataType {
+  const eastHv = (eastData?.sumHvMultiplyVi == null || eastData?.sumVi == null) ? null : (eastData.sumHvMultiplyVi / eastData.sumVi);
+  const westHv = (westData?.sumHvMultiplyVi == null || westData?.sumVi == null) ? null : (westData.sumHvMultiplyVi / westData.sumVi);
+  const eastSg = (eastData?.sumSgMultiplyVi == null || eastData?.sumVi == null) ? null : (eastData.sumSgMultiplyVi / eastData.sumVi);
+  const westSg = (westData?.sumSgMultiplyVi == null || westData?.sumVi == null) ? null : (westData.sumSgMultiplyVi / westData.sumVi);
+  const sumVi = (eastFlow.sumVi == null && westFlow.sumVi == null) ? null : parseToNumber6Decimal((eastFlow.sumVi || 0) + (westFlow.sumVi || 0));
+  const sumHvMultiplyVi = (
+    (eastHv == null && eastFlow.sumVi == null) ||
+    (westHv == null && westFlow.sumVi == null)
+  ) ? null
+    : parseToNumber6Decimal(((eastFlow.sumVi || 0) * (eastHv || 0)) + ((westFlow.sumVi || 0) * (westHv || 0)));
+  const sumSgMultiplyVi = (
+    (eastSg == null && eastFlow.sumVi == null) ||
+    (westSg == null && westFlow.sumVi == null)
+  ) ? null
+    : parseToNumber6Decimal(((eastFlow.sumVi || 0) * (eastSg || 0)) + ((westFlow.sumVi || 0) * (westSg || 0)));
+
+  const eachHour = new Map<number, hvWeightedSums>();
+  for (let i = 0; i < 24; i++) {
+    const eastEachHour = eastData?.eachHour?.get(i);
+    const westEachHour = westData?.eachHour?.get(i);
+    const eastFlowEachHour = eastFlow.eachHour?.get(i);
+    const westFlowEachHour = westFlow.eachHour?.get(i);
+    const eastHvEachHour = (eastEachHour?.sumHvMultiplyVi == null || eastEachHour?.sumVi == null) ? null : (eastEachHour.sumHvMultiplyVi / eastEachHour.sumVi);
+    const westHvEachHour = (westEachHour?.sumHvMultiplyVi == null || westEachHour?.sumVi == null) ? null : (westEachHour.sumHvMultiplyVi / westEachHour.sumVi);
+    const eastSgEachHour = (eastEachHour?.sumSgMultiplyVi == null || eastEachHour?.sumVi == null) ? null : (eastEachHour.sumSgMultiplyVi / eastEachHour.sumVi);
+    const westSgEachHour = (westEachHour?.sumSgMultiplyVi == null || westEachHour?.sumVi == null) ? null : (westEachHour.sumSgMultiplyVi / westEachHour.sumVi);
+    const sumViEachHour = (eastFlowEachHour?.sumVi == null && westFlowEachHour?.sumVi == null) ? null : parseToNumber6Decimal((eastFlowEachHour?.sumVi || 0) + (westFlowEachHour?.sumVi || 0));
+    const sumHvMultiplyViEachHour = (
+      (eastHvEachHour == null && eastFlowEachHour?.sumVi == null) ||
+      (westHvEachHour == null && westFlowEachHour?.sumVi == null)
+    ) ? null
+      : parseToNumber6Decimal(((eastFlowEachHour?.sumVi || 0) * (eastHvEachHour || 0)) + ((westFlowEachHour?.sumVi || 0) * (westHvEachHour || 0)));
+    const sumSgMultiplyViEachHour = (
+      (eastSgEachHour == null && eastFlowEachHour?.sumVi == null) ||
+      (westSgEachHour == null && westFlowEachHour?.sumVi == null)
+    ) ? null
+      : parseToNumber6Decimal(((eastFlowEachHour?.sumVi || 0) * (eastSgEachHour || 0)) + ((westFlowEachHour?.sumVi || 0) * (westSgEachHour || 0)));
+    eachHour.set(i, {
+      sumVi: sumViEachHour,
+      sumHvMultiplyVi: sumHvMultiplyViEachHour,
+      sumSgMultiplyVi: sumSgMultiplyViEachHour,
+    });
+  }
+
+  return {
+    zone_text: zone,
+    area_text: area,
+    entryExit,
+    sumVi,
+    sumHvMultiplyVi,
+    sumSgMultiplyVi,
+    eachHour,
+  };
+}
+
+function copyHvWithPoint(data: areaHvDataType, point: string): areaHvDataType {
+  const eachHour = new Map<number, hvWeightedSums>();
+  data.eachHour?.forEach((value, hour) => {
+    eachHour.set(hour, {
+      sumVi: value.sumVi,
+      sumHvMultiplyVi: value.sumHvMultiplyVi,
+      sumSgMultiplyVi: value.sumSgMultiplyVi,
+    });
+  });
+  return {
+    point,
+    zone_text: data.zone_text,
+    area_text: data.area_text,
+    entryExit: data.entryExit,
+    sumVi: data.sumVi,
+    sumHvMultiplyVi: data.sumHvMultiplyVi,
+    sumSgMultiplyVi: data.sumSgMultiplyVi,
+    eachHour,
+  };
+}
+
+function hasEarlierDailyNomination(
+  history: adjustNomDataType[],
+  current: {
+    point: string;
+    zoneText: string;
+    areaText: string;
+    entryExit: string;
+    gasDayText: string;
+    shipperIdName: string;
+    contractCodeId: number;
+  },
+) {
+  return history.some((item) => {
+    return (
+      item?.point === current.point &&
+      item?.zone_text === current.zoneText &&
+      item?.area_text === current.areaText &&
+      item?.entryExit === current.entryExit &&
+      item?.gas_day === current.gasDayText &&
+      item?.shipper_id_name === current.shipperIdName &&
+      item?.contract_code_id === current.contractCodeId &&
+      item?.totalType === 'daily' &&
+      item?.nomination_type_id === 1
+    );
+  });
+}
+
+function buildAdjustNomHistoryRow(
+  nominationFile: queryShipperNominationFileWithRelationsForCal,
+  nominationRowJson: { zone_text: string; area_text: string },
+  gasDayText: string,
+  point: string,
+  entryExit: string,
+): adjustNomDataType {
+  return {
+    gas_day: gasDayText,
+    group_id: nominationFile.group_id,
+    shipper_name: nominationFile.group?.name,
+    shipper_id_name: nominationFile.group?.id_name,
+    contract: nominationFile.contract_code?.contract_code || nominationFile.reserve_balancing_gas_contract?.res_bal_gas_contract,
+    contract_code_id: nominationFile.contract_code_id,
+    reserve_balancing_gas_contract_id: nominationFile.reserve_balancing_gas_contract_id,
+    nomination_id: nominationFile.id,
+    nomination_code: nominationFile.nomination_code,
+    zone_text: nominationRowJson.zone_text,
+    area_text: nominationRowJson.area_text,
+    point,
+    entryExit,
+    total: 0,
+    totalMmscfd: null,
+    totalType: nominationFile.nomination_type_id == 2 ? 'weekly' : 'daily',
+    nomination_type_id: nominationFile.nomination_type_id,
+    timeShow: [],
+  };
+}
+
 /**
  * คำนวณค่า Heating Value และค่าอื่น ๆ จาก Entry Area ของ nomination
  * @param prisma - PrismaService สำหรับดึงข้อมูลจากฐานข้อมูล
@@ -132,7 +442,22 @@ function aggregateHistoryBvw10Ra6Vi(
  * @param dataList - รายการ nomination ที่เตรียมมาแล้ว (ใช้ซ้ำเพื่อลดการ query)
  * @returns Map ที่เก็บผลรวม Vi, HV*Vi, SG*Vi ตามคู่ zone-area ของ Entry point
  */
-export async function findHvFromEntryArea({ prisma, targetArea, gasDate, dataList }: { prisma: PrismaService; targetArea: string; gasDate: Date; dataList: queryShipperNominationFileWithRelationsForCal[] }) {
+export async function findHvFromEntryArea({ prisma, targetArea, gasDate, dataList }: findHvFromEntryArgs) {
+  const { byArea } = await collectHvFromEntry({ prisma, targetArea, gasDate, dataList });
+  return byArea;
+}
+
+/**
+ * คำนวณค่า Heating Value ราย nomination point ด้วยสูตรเดียวกับราย area
+ * key เป็น zone-area-point-entryexit (ตัวพิมพ์เล็ก)
+ * zone EAST-WEST ได้ค่า blended ชุดเดียวกับ area แล้วเก็บแยกตาม point
+ */
+export async function findHvFromNominationPoint({ prisma, targetArea, gasDate, dataList }: findHvFromEntryArgs) {
+  const { byPoint } = await collectHvFromEntry({ prisma, targetArea, gasDate, dataList });
+  return byPoint;
+}
+
+async function collectHvFromEntry({ prisma, targetArea, gasDate, dataList }: findHvFromEntryArgs) {
   // หาช่วงสัปดาห์ที่ครอบคลุมวันที่เริ่มต้นและสิ้นสุด (สำหรับดึงข้อมูล weekly nomination)
   const { weekStart: targetWeekStart } = getWeekRange(gasDate);
   const { weekEnd: targetWeekEnd } = getWeekRange(gasDate);
@@ -329,6 +654,10 @@ export async function findHvFromEntryArea({ prisma, targetArea, gasDate, dataLis
     string,
     areaHvDataType
   >();
+  const pointResult = new Map<
+    string,
+    areaHvDataType
+  >();
 
   const h1Key = 14;
   targetDataList.map((nominationFile) => {
@@ -346,6 +675,16 @@ export async function findHvFromEntryArea({ prisma, targetArea, gasDate, dataLis
         const wi = parseToNumber6Decimal(nominationRowJsonDataTemp['11']);
         const hv = parseToNumber6Decimal(nominationRowJsonDataTemp['12']);
         const sg = parseToNumber6Decimal(nominationRowJsonDataTemp['13']);
+        const gasDayText = gasDayjs.tz('Asia/Bangkok').format('DD/MM/YYYY');
+        const dailyHistoryMatch = {
+          point,
+          zoneText: nominationRowJson.zone_text,
+          areaText: nominationRowJson.area_text,
+          entryExit,
+          gasDayText,
+          shipperIdName: nominationFile.group?.id_name,
+          contractCodeId: nominationFile.contract_code_id,
+        };
 
         // zone East-West มีวิธีคิดแยกต่างหาก
         if(isMatch(zone, 'EAST-WEST')){
@@ -364,44 +703,14 @@ export async function findHvFromEntryArea({ prisma, targetArea, gasDate, dataLis
         if(bvw10AndRa6List.some(conceptPoint => isMatch(conceptPoint.concept_point, point)) && (isMatch(unit, 'MMBTU/D') || isMatch(unit, 'MMBTU/H'))){
           if (
             nominationFile.nomination_type_id == 2 &&
-            historyBvw10AndRa6List.some((f) => {
-              return (
-                f?.point === point &&
-                f?.zone_text === nominationRowJson.zone_text &&
-                f?.area_text === nominationRowJson.area_text &&
-                f?.entryExit === entryExit &&
-                f?.gas_day === gasDayjs.tz('Asia/Bangkok').format('DD/MM/YYYY') &&
-                f?.shipper_id_name === nominationFile.group?.id_name &&
-                f?.contract_code_id === nominationFile.contract_code_id &&
-                f?.totalType === 'daily' &&
-                f?.nomination_type_id === 1
-              );
-            })
+            hasEarlierDailyNomination(historyBvw10AndRa6List, dailyHistoryMatch)
           ) {
             return;
           }
           else{
             historyBvw10AndRa6List.push({
-              gas_day: gasDayjs.tz('Asia/Bangkok').format('DD/MM/YYYY'),
-              group_id: nominationFile.group_id,
-              shipper_name: nominationFile.group?.name,
-              shipper_id_name: nominationFile.group?.id_name,
-              contract: nominationFile.contract_code?.contract_code || nominationFile.reserve_balancing_gas_contract?.res_bal_gas_contract,
-              contract_code_id: nominationFile.contract_code_id,
-              reserve_balancing_gas_contract_id: nominationFile.reserve_balancing_gas_contract_id,
-              nomination_id: nominationFile.id,
-              nomination_code: nominationFile.nomination_code,
-              zone_text: nominationRowJson.zone_text,
-              area_text: nominationRowJson.area_text,
-              // "unit": unit,
-              point: point,
-              entryExit: entryExit,
-              total: 0,
-              totalMmscfd: null,
-              totalType: nominationFile.nomination_type_id == 2 ? 'weekly' : 'daily',
-              nomination_type_id: nominationFile.nomination_type_id,
-              timeShow: [],
-              nominationRowJsonDataTemp: nominationRowJsonDataTemp,
+              ...buildAdjustNomHistoryRow(nominationFile, nominationRowJson, gasDayText, point, entryExit),
+              nominationRowJsonDataTemp,
             });
           }
         }
@@ -413,19 +722,7 @@ export async function findHvFromEntryArea({ prisma, targetArea, gasDate, dataLis
         }
         if (
           nominationFile.nomination_type_id == 2 &&
-          historyList.some((f) => {
-            return (
-              f?.point === point &&
-              f?.zone_text === nominationRowJson.zone_text &&
-              f?.area_text === nominationRowJson.area_text &&
-              f?.entryExit === entryExit &&
-              f?.gas_day === gasDayjs.tz('Asia/Bangkok').format('DD/MM/YYYY') &&
-              f?.shipper_id_name === nominationFile.group?.id_name &&
-              f?.contract_code_id === nominationFile.contract_code_id &&
-              f?.totalType === 'daily' &&
-              f?.nomination_type_id === 1
-            );
-          })
+          hasEarlierDailyNomination(historyList, dailyHistoryMatch)
         ) {
           return;
         } else {
@@ -436,7 +733,7 @@ export async function findHvFromEntryArea({ prisma, targetArea, gasDate, dataLis
               f?.zone_text === nominationRowJson.zone_text &&
               f?.area_text === nominationRowJson.area_text &&
               f?.entryExit === entryExit &&
-              f?.gas_day === gasDayjs.tz('Asia/Bangkok').format('DD/MM/YYYY') &&
+              f?.gas_day === gasDayText &&
               f?.group_id === nominationFile.group_id &&
               f?.contract_code_id === nominationFile.contract_code_id &&
               f?.nomination_id === nominationFile.id
@@ -445,123 +742,39 @@ export async function findHvFromEntryArea({ prisma, targetArea, gasDate, dataLis
 
           // ถ้ายังไม่มี point นี้ใน result ให้สร้างใหม่
           if (existPointIndex < 0) {
-            historyList.push({
-              gas_day: gasDayjs.tz('Asia/Bangkok').format('DD/MM/YYYY'),
-              group_id: nominationFile.group_id,
-              shipper_name: nominationFile.group?.name,
-              shipper_id_name: nominationFile.group?.id_name,
-              contract: nominationFile.contract_code?.contract_code || nominationFile.reserve_balancing_gas_contract?.res_bal_gas_contract,
-              contract_code_id: nominationFile.contract_code_id,
-              reserve_balancing_gas_contract_id: nominationFile.reserve_balancing_gas_contract_id,
-              nomination_id: nominationFile.id,
-              nomination_code: nominationFile.nomination_code,
-              zone_text: nominationRowJson.zone_text,
-              area_text: nominationRowJson.area_text,
-              // "unit": unit,
-              point: point,
-              entryExit: entryExit,
-              total: 0,
-              totalMmscfd: null,
-              totalType: nominationFile.nomination_type_id == 2 ? 'weekly' : 'daily',
-              nomination_type_id: nominationFile.nomination_type_id,
-              timeShow: [],
-            });
+            historyList.push(buildAdjustNomHistoryRow(nominationFile, nominationRowJson, gasDayText, point, entryExit));
           }
         }
 
         // ดึงค่าตามวันในสัปดาห์ (Sunday = 0, Monday = 1, ..., Saturday = 6)
         const vi = readNomFromJsonAs6Decimal(nominationRowJsonDataTemp, nominationFile.nomination_type_id == 2 ? `${h1Key + dayOfWeek}` : '38');
-
-        const key = `${`${zone}`.trim().toLowerCase()}-${`${area}`.trim().toLowerCase()}`;
-
-        if (result.has(key)) {
-          const exist = result.get(key);
-          if (exist.sumVi != null) {
-            if (vi != null) {
-              exist.sumVi = parseToNumber6Decimal(exist.sumVi + vi);
-            }
-          } else {
-            exist.sumVi = vi;
-          }
-
-          if (exist.sumHvMultiplyVi != null) {
-            if (hv != null || vi != null) {
-              exist.sumHvMultiplyVi = parseToNumber6Decimal(exist.sumHvMultiplyVi + parseToNumber6Decimal((hv ?? 0) * (vi ?? 0)));
-            }
-          } else {
-            exist.sumHvMultiplyVi = (hv == null && vi == null) ? null : parseToNumber6Decimal((hv ?? 0) * (vi ?? 0));
-          }
-
-          if (exist.sumSgMultiplyVi != null) {
-            if (sg != null || vi != null) {
-              exist.sumSgMultiplyVi = parseToNumber6Decimal(exist.sumSgMultiplyVi + parseToNumber6Decimal((sg ?? 0) * (vi ?? 0)));
-            }
-          } else {
-            exist.sumSgMultiplyVi = (sg == null && vi == null) ? null : parseToNumber6Decimal((sg ?? 0) * (vi ?? 0));
-          }
-
-          exist.eachHour?.forEach((eachHourItem, key) => {
-            const viEachHour = nominationFile.nomination_type_id == 2 ? (vi == null ? null : divideTo6Decimal(vi, 24)) : readNomFromJsonAs6Decimal(nominationRowJsonDataTemp, `${h1Key + key}`);
-
-            if (eachHourItem.sumVi != null) {
-              if (viEachHour != null) {
-                eachHourItem.sumVi = parseToNumber6Decimal(eachHourItem.sumVi + viEachHour);
-              }
-            } else {
-              eachHourItem.sumVi = viEachHour;
-            }
-
-            if (eachHourItem.sumHvMultiplyVi != null) {
-              if (hv != null || viEachHour != null) {
-                eachHourItem.sumHvMultiplyVi = parseToNumber6Decimal(eachHourItem.sumHvMultiplyVi + parseToNumber6Decimal((hv ?? 0) * (viEachHour ?? 0)));
-              }
-            } else {
-              eachHourItem.sumHvMultiplyVi = (hv == null && viEachHour == null) ? null : parseToNumber6Decimal((hv ?? 0) * (viEachHour ?? 0));
-            }
-
-            if (eachHourItem.sumSgMultiplyVi != null) {
-              if (sg != null || viEachHour != null) {
-                eachHourItem.sumSgMultiplyVi = parseToNumber6Decimal(eachHourItem.sumSgMultiplyVi + parseToNumber6Decimal((sg ?? 0) * (viEachHour ?? 0)));
-              }
-            } else {
-              eachHourItem.sumSgMultiplyVi = (sg == null && viEachHour == null) ? null : parseToNumber6Decimal((sg ?? 0) * (viEachHour ?? 0));
-            }
-          });
-
-          result.set(key, exist);
-        } else {
-          const eachHour = new Map<number, { sumVi: number | null, sumHvMultiplyVi: number | null, sumSgMultiplyVi: number | null }>();
-          if(nominationFile.nomination_type_id == 2){
-            const viEachHour = vi == null ? null : divideTo6Decimal(vi, 24);
-            for (let i = 0; i < 24; i++) {
-              eachHour.set(i, {
-                sumVi: viEachHour,
-                sumHvMultiplyVi: (hv == null && viEachHour == null) ? null : parseToNumber6Decimal((hv ?? 0) * (viEachHour ?? 0)),
-                sumSgMultiplyVi: (sg == null && viEachHour == null) ? null : parseToNumber6Decimal((sg ?? 0) * (viEachHour ?? 0)),
-              });
-            }
-          }
-          else{
-            for (let i = 0; i < 24; i++) {
-              const viEachHour = readNomFromJsonAs6Decimal(nominationRowJsonDataTemp, `${h1Key + i}`);
-              eachHour.set(i, {
-                sumVi: viEachHour,
-                sumHvMultiplyVi: (hv == null && viEachHour == null) ? null : parseToNumber6Decimal((hv ?? 0) * (viEachHour ?? 0)),
-                sumSgMultiplyVi: (sg == null && viEachHour == null) ? null : parseToNumber6Decimal((sg ?? 0) * (viEachHour ?? 0)),
-              });
-            }
-          }
-
-          result.set(key, {
-            zone_text: zone,
-            area_text: area,
-            entryExit: entryExit,
-            sumVi: vi,
-            sumHvMultiplyVi: (hv == null && vi == null) ? null : parseToNumber6Decimal((hv ?? 0) * (vi ?? 0)),
-            sumSgMultiplyVi: (sg == null && vi == null) ? null : parseToNumber6Decimal((sg ?? 0) * (vi ?? 0)),
-            eachHour: eachHour,
-          });
-        }
+        const identity = {
+          zone_text: zone,
+          area_text: area,
+          entryExit,
+        };
+        upsertEntryHv(
+          result,
+          entryAreaKey(zone, area),
+          identity,
+          nominationFile.nomination_type_id,
+          nominationRowJsonDataTemp,
+          vi,
+          hv,
+          sg,
+          h1Key,
+        );
+        upsertEntryHv(
+          pointResult,
+          entryPointKey(zone, area, point),
+          { ...identity, point },
+          nominationFile.nomination_type_id,
+          nominationRowJsonDataTemp,
+          vi,
+          hv,
+          sg,
+          h1Key,
+        );
       });
     });
   });
@@ -605,7 +818,7 @@ export async function findHvFromEntryArea({ prisma, targetArea, gasDate, dataLis
       eastWestList.map((item: any) => {
         const zone = item.zone;
         const area = item.area;
-        // const point = item.point;
+        const point = item.point;
         const entryExit = item.entryExit;
         // const hv = item.hv;
         // const sg = item.sg;
@@ -615,273 +828,39 @@ export async function findHvFromEntryArea({ prisma, targetArea, gasDate, dataLis
         // HV_F2 = (East_to_BVW10*HV_X1)+(West_to_BVW10*HV_Y) / (East_to_BVW10+West_to_BVW10)
         // HV_G = (East_to_BVW10*HV_X1)+(West_to_BVW10*HV_Y) / (East_to_BVW10+West_to_BVW10)
         // HV_E = (East_to_RA6*HV_X1)+(West_to_RA6*HV_F2) / (East_to_RA6+West_to_RA6)
-        let eastData : areaHvDataType | null = null;
-        (areaEastList || []).map(areaEast => {
-          const key = `east-${`${areaEast.name}`.trim().toLowerCase()}`;
-          const exist = result.get(key);
-          if(eastData){
-            const vi = exist.sumVi
-            const sumHvMultiplyVi = exist.sumHvMultiplyVi
-            const sumSgMultiplyVi = exist.sumSgMultiplyVi
-            const eachHour = exist.eachHour
-            if (eastData.sumVi != null) {
-              if (vi != null) {
-                eastData.sumVi = parseToNumber6Decimal(eastData.sumVi + vi);
-              }
-            } else {
-              eastData.sumVi = exist.sumVi;
-            }
-
-            if (eastData.sumHvMultiplyVi != null) {
-              if (sumHvMultiplyVi != null) {
-                eastData.sumHvMultiplyVi = parseToNumber6Decimal(eastData.sumHvMultiplyVi + sumHvMultiplyVi);
-              }
-            } else {
-              eastData.sumHvMultiplyVi = sumHvMultiplyVi;
-            }
-
-            if (eastData.sumSgMultiplyVi != null) {
-              if (sumSgMultiplyVi != null) {
-                eastData.sumSgMultiplyVi = parseToNumber6Decimal(eastData.sumSgMultiplyVi + sumSgMultiplyVi);
-              }
-            } else {
-              eastData.sumSgMultiplyVi = sumSgMultiplyVi;
-            }
-
-            eastData.eachHour?.forEach((eachHourItem, key) => {
-              const viEachHour = eachHour.get(key)?.sumVi
-              const sumHvMultiplyViEachHour = eachHour.get(key)?.sumHvMultiplyVi
-              const sumSgMultiplyViEachHour = eachHour.get(key)?.sumSgMultiplyVi
-
-              if (eachHourItem.sumVi != null) {
-                if (viEachHour != null) {
-                  eachHourItem.sumVi = parseToNumber6Decimal(eachHourItem.sumVi + viEachHour);
-                }
-              } else {
-                eachHourItem.sumVi = viEachHour;
-              }
-
-              if (eachHourItem.sumHvMultiplyVi != null) {
-                if (sumHvMultiplyViEachHour != null) {
-                  eachHourItem.sumHvMultiplyVi = parseToNumber6Decimal(eachHourItem.sumHvMultiplyVi + sumHvMultiplyViEachHour);
-                }
-              } else {
-                eachHourItem.sumHvMultiplyVi = sumHvMultiplyViEachHour;
-              }
-
-              if (eachHourItem.sumSgMultiplyVi != null) {
-                if (sumSgMultiplyViEachHour != null) {
-                  eachHourItem.sumSgMultiplyVi = parseToNumber6Decimal(eachHourItem.sumSgMultiplyVi + sumSgMultiplyViEachHour);
-                }
-              } else {
-                eachHourItem.sumSgMultiplyVi = sumSgMultiplyViEachHour;
-              }
-            });
-          }
-          else{
-            eastData = exist
-          }
-        })
-
-        switch(area.toLowerCase()){
-          case 'e': {
-            const westData = result.get('east-west-f2')
-
-            const eastHv = (eastData?.sumHvMultiplyVi == null || eastData?.sumVi == null) ? null : (eastData?.sumHvMultiplyVi / eastData?.sumVi);
-            const westHv = (westData?.sumHvMultiplyVi == null || westData?.sumVi == null) ? null : (westData?.sumHvMultiplyVi / westData?.sumVi);
-            const eastSg = (eastData?.sumSgMultiplyVi == null || eastData?.sumVi == null) ? null : (eastData?.sumSgMultiplyVi / eastData?.sumVi);
-            const westSg = (westData?.sumSgMultiplyVi == null || westData?.sumVi == null) ? null : (westData?.sumSgMultiplyVi / westData?.sumVi);
-            const sumVi = (eastToRa6Value.sumVi == null && westToRa6Value.sumVi == null) ? null : parseToNumber6Decimal((eastToRa6Value.sumVi || 0) + (westToRa6Value.sumVi || 0));
-            const sumHvMultiplyVi = (
-              (eastHv == null && eastToRa6Value.sumVi == null) || 
-              (westHv == null && westToRa6Value.sumVi == null)
-            ) ? null
-            : parseToNumber6Decimal(((eastToRa6Value.sumVi || 0) * (eastHv || 0)) + ((westToRa6Value.sumVi || 0) * (westHv || 0)));
-  
-            const sumSgMultiplyVi = (
-              (eastSg == null && eastToRa6Value.sumVi == null) || 
-              (westSg == null && westToRa6Value.sumVi == null)
-            ) ? null
-            : parseToNumber6Decimal(((eastToRa6Value.sumVi || 0) * (eastSg || 0)) + ((westToRa6Value.sumVi || 0) * (westSg || 0)));
-
-
-            const eachHour = new Map<number, { sumVi: number | null, sumHvMultiplyVi: number | null, sumSgMultiplyVi: number | null }>();
-            for (let i = 0; i < 24; i++) {
-              const eastEachHour = eastData?.eachHour?.get(i);
-              const westEachHour = westData?.eachHour?.get(i);
-              const eastToRa6EachHour = eastToRa6Value.eachHour?.get(i);
-              const westToRa6EachHour = westToRa6Value.eachHour?.get(i);
-              const eastHvEachHour = (eastEachHour?.sumHvMultiplyVi == null || eastEachHour?.sumVi == null) ? null : (eastEachHour?.sumHvMultiplyVi / eastEachHour?.sumVi);
-              const westHvEachHour = (westEachHour?.sumHvMultiplyVi == null || westEachHour?.sumVi == null) ? null : (westEachHour?.sumHvMultiplyVi / westEachHour?.sumVi);
-              const eastSgEachHour = (eastEachHour?.sumSgMultiplyVi == null || eastEachHour?.sumVi == null) ? null : (eastEachHour?.sumSgMultiplyVi / eastEachHour?.sumVi);
-              const westSgEachHour = (westEachHour?.sumSgMultiplyVi == null || westEachHour?.sumVi == null) ? null : (westEachHour?.sumSgMultiplyVi / westEachHour?.sumVi);
-              const sumViEachHour = (eastToRa6EachHour?.sumVi == null && westToRa6EachHour?.sumVi == null) ? null : parseToNumber6Decimal((eastToRa6EachHour?.sumVi || 0) + (westToRa6EachHour?.sumVi || 0));
-              const sumHvMultiplyViEachHour = (
-                (eastHvEachHour == null && eastToRa6EachHour?.sumVi == null) || 
-                (westHvEachHour == null && westToRa6EachHour?.sumVi == null)
-              ) ? null
-              : parseToNumber6Decimal(((eastToRa6EachHour?.sumVi || 0) * (eastHvEachHour || 0)) + ((westToRa6EachHour?.sumVi || 0) * (westHvEachHour || 0)));
-    
-              const sumSgMultiplyViEachHour = (
-                (eastSgEachHour == null && eastToRa6EachHour?.sumVi == null) || 
-                (westSgEachHour == null && westToRa6EachHour?.sumVi == null)
-              ) ? null
-              : parseToNumber6Decimal(((eastToRa6EachHour?.sumVi || 0) * (eastSgEachHour || 0)) + ((westToRa6EachHour?.sumVi || 0) * (westSgEachHour || 0)));
-              eachHour.set(i, {
-                sumVi: sumViEachHour,
-                sumHvMultiplyVi: sumHvMultiplyViEachHour,
-                sumSgMultiplyVi: sumSgMultiplyViEachHour,
-              });
-            }
-  
-            const key = `${`${zone}`.trim().toLowerCase()}-${`${area}`.trim().toLowerCase()}`;
-            result.set(key, {
-              zone_text: zone,
-              area_text: area,
-              entryExit: entryExit,
-              sumVi: sumVi,
-              sumHvMultiplyVi: sumHvMultiplyVi,
-              sumSgMultiplyVi: sumSgMultiplyVi,
-              eachHour: eachHour,
-            });
-
-            break;
-          }
-          default:
-            let westData : areaHvDataType | null = null;
-            (areaWestList || []).map(areaWest => {
-              const key = `west-${`${areaWest.name}`.trim().toLowerCase()}`;
-              const exist = result.get(key);
-              if(westData){
-                const vi = exist.sumVi
-                const sumHvMultiplyVi = exist.sumHvMultiplyVi
-                const sumSgMultiplyVi = exist.sumSgMultiplyVi
-                const eachHour = exist.eachHour
-                if (westData.sumVi != null) {
-                  if (vi != null) {
-                    westData.sumVi = parseToNumber6Decimal(westData.sumVi + vi);
-                  }
-                } else {
-                  westData.sumVi = exist.sumVi;
-                }
-                
-                if (westData.sumHvMultiplyVi != null) {
-                  if (sumHvMultiplyVi != null) {
-                    westData.sumHvMultiplyVi = parseToNumber6Decimal(westData.sumHvMultiplyVi + sumHvMultiplyVi);
-                  }
-                } else {
-                  westData.sumHvMultiplyVi = sumHvMultiplyVi;
-                }
-                
-                if (westData.sumSgMultiplyVi != null) {
-                  if (sumSgMultiplyVi != null) {
-                    westData.sumSgMultiplyVi = parseToNumber6Decimal(westData.sumSgMultiplyVi + sumSgMultiplyVi);
-                  }
-                } else {
-                  westData.sumSgMultiplyVi = sumSgMultiplyVi;
-                }
-                
-                westData.eachHour?.forEach((eachHourItem, key) => {
-                  const viEachHour = eachHour.get(key)?.sumVi
-                  const sumHvMultiplyViEachHour = eachHour.get(key)?.sumHvMultiplyVi
-                  const sumSgMultiplyViEachHour = eachHour.get(key)?.sumSgMultiplyVi
-  
-                  if (eachHourItem.sumVi != null) {
-                    if (viEachHour != null) {
-                      eachHourItem.sumVi = parseToNumber6Decimal(eachHourItem.sumVi + viEachHour);
-                    }
-                  } else {
-                    eachHourItem.sumVi = viEachHour;
-                  }
-  
-                  if (eachHourItem.sumHvMultiplyVi != null) {
-                    if (sumHvMultiplyViEachHour != null) {
-                      eachHourItem.sumHvMultiplyVi = parseToNumber6Decimal(eachHourItem.sumHvMultiplyVi + sumHvMultiplyViEachHour);
-                    }
-                  } else {
-                    eachHourItem.sumHvMultiplyVi = sumHvMultiplyViEachHour;
-                  }
-  
-                  if (eachHourItem.sumSgMultiplyVi != null) {
-                    if (sumSgMultiplyViEachHour != null) {
-                      eachHourItem.sumSgMultiplyVi = parseToNumber6Decimal(eachHourItem.sumSgMultiplyVi + sumSgMultiplyViEachHour);
-                    }
-                  } else {
-                    eachHourItem.sumSgMultiplyVi = sumSgMultiplyViEachHour;
-                  }
-                });
-              }
-              else{
-                westData = exist
-              }
+        const eastData = mergeOwnerAreaHv(result, areaEastList, 'east');
+        const blended = area.toLowerCase() === 'e'
+          ? buildEastWestBlendedHv({
+              zone,
+              area,
+              entryExit,
+              eastData,
+              westData: result.get('east-west-f2'),
+              eastFlow: eastToRa6Value,
+              westFlow: westToRa6Value,
             })
-  
-            const eastHv = (eastData?.sumHvMultiplyVi == null || eastData?.sumVi == null) ? null : (eastData?.sumHvMultiplyVi / eastData?.sumVi);
-            const westHv = (westData?.sumHvMultiplyVi == null || westData?.sumVi == null) ? null : (westData?.sumHvMultiplyVi / westData?.sumVi);
-            const eastSg = (eastData?.sumSgMultiplyVi == null || eastData?.sumVi == null) ? null : (eastData?.sumSgMultiplyVi / eastData?.sumVi);
-            const westSg = (westData?.sumSgMultiplyVi == null || westData?.sumVi == null) ? null : (westData?.sumSgMultiplyVi / westData?.sumVi);
-            const sumVi = (eastToBvw10Value.sumVi == null && westToBvw10Value.sumVi == null) ? null : parseToNumber6Decimal((eastToBvw10Value.sumVi || 0) + (westToBvw10Value.sumVi || 0));
-            const sumHvMultiplyVi = (
-              (eastHv == null && eastToBvw10Value.sumVi == null) || 
-              (westHv == null && westToBvw10Value.sumVi == null)
-            ) ? null
-            : parseToNumber6Decimal(((eastToBvw10Value.sumVi || 0) * (eastHv || 0)) + ((westToBvw10Value.sumVi || 0) * (westHv || 0)));
-  
-            const sumSgMultiplyVi = (
-              (eastSg == null && eastToBvw10Value.sumVi == null) || 
-              (westSg == null && westToBvw10Value.sumVi == null)
-            ) ? null
-            : parseToNumber6Decimal(((eastToBvw10Value.sumVi || 0) * (eastSg || 0)) + ((westToBvw10Value.sumVi || 0) * (westSg || 0)));
-
-
-            const eachHour = new Map<number, { sumVi: number | null, sumHvMultiplyVi: number | null, sumSgMultiplyVi: number | null }>();
-            for (let i = 0; i < 24; i++) {
-              const eastEachHour = eastData?.eachHour?.get(i);
-              const westEachHour = westData?.eachHour?.get(i);
-              const eastToBvw10EachHour = eastToBvw10Value.eachHour?.get(i);
-              const westToBvw10EachHour = westToBvw10Value.eachHour?.get(i);
-              const eastHvEachHour = (eastEachHour?.sumHvMultiplyVi == null || eastEachHour?.sumVi == null) ? null : (eastEachHour?.sumHvMultiplyVi / eastEachHour?.sumVi);
-              const westHvEachHour = (westEachHour?.sumHvMultiplyVi == null || westEachHour?.sumVi == null) ? null : (westEachHour?.sumHvMultiplyVi / westEachHour?.sumVi);
-              const eastSgEachHour = (eastEachHour?.sumSgMultiplyVi == null || eastEachHour?.sumVi == null) ? null : (eastEachHour?.sumSgMultiplyVi / eastEachHour?.sumVi);
-              const westSgEachHour = (westEachHour?.sumSgMultiplyVi == null || westEachHour?.sumVi == null) ? null : (westEachHour?.sumSgMultiplyVi / westEachHour?.sumVi);
-              const sumViEachHour = (eastToBvw10EachHour?.sumVi == null && westToBvw10EachHour?.sumVi == null) ? null : parseToNumber6Decimal((eastToBvw10EachHour?.sumVi || 0) + (westToBvw10EachHour?.sumVi || 0));
-              const sumHvMultiplyViEachHour = (
-                (eastHvEachHour == null && eastToBvw10EachHour?.sumVi == null) || 
-                (westHvEachHour == null && westToBvw10EachHour?.sumVi == null)
-              ) ? null
-              : parseToNumber6Decimal(((eastToBvw10EachHour?.sumVi || 0) * (eastHvEachHour || 0)) + ((westToBvw10EachHour?.sumVi || 0) * (westHvEachHour || 0)));
-    
-              const sumSgMultiplyViEachHour = (
-                (eastSgEachHour == null && eastToBvw10EachHour?.sumVi == null) || 
-                (westSgEachHour == null && westToBvw10EachHour?.sumVi == null)
-              ) ? null
-              : parseToNumber6Decimal(((eastToBvw10EachHour?.sumVi || 0) * (eastSgEachHour || 0)) + ((westToBvw10EachHour?.sumVi || 0) * (westSgEachHour || 0)));
-              eachHour.set(i, {
-                sumVi: sumViEachHour,
-                sumHvMultiplyVi: sumHvMultiplyViEachHour,
-                sumSgMultiplyVi: sumSgMultiplyViEachHour,
-              });
-            }
-  
-            const key = `${`${zone}`.trim().toLowerCase()}-${`${area}`.trim().toLowerCase()}`;
-            result.set(key, {
-              zone_text: zone,
-              area_text: area,
-              entryExit: entryExit,
-              sumVi: sumVi,
-              sumHvMultiplyVi: sumHvMultiplyVi,
-              sumSgMultiplyVi: sumSgMultiplyVi,
-              eachHour: eachHour,
+          : buildEastWestBlendedHv({
+              zone,
+              area,
+              entryExit,
+              eastData,
+              westData: mergeOwnerAreaHv(result, areaWestList, 'west'),
+              eastFlow: eastToBvw10Value,
+              westFlow: westToBvw10Value,
             });
-            break;
-        }
+
+        result.set(entryAreaKey(zone, area), blended);
+        pointResult.set(entryPointKey(zone, area, point), copyHvWithPoint(blended, point));
       })
     } catch (error) {
       console.log('find hv for east-west area error', error);
     }
   }
 
-  return result;
+  return {
+    byArea: result,
+    byPoint: pointResult,
+  };
 }
 
 // https://app.clickup.com/t/9018502823/86eve8pzk
@@ -6634,7 +6613,7 @@ export async function getAdjustNom2({ prisma, startDate, endDate }: { prisma: Pr
       // ดึงค่า adjust value (ใช้ค่ารายชั่วโมงถ้ามี ถ้าไม่มีให้แบ่งค่ารายวันด้วย 24)
       const adjustEnergy = parseToNumber3Decimal(dailyAdjustmentNom.valume_mmscfh2) ?? divideTo3Decimal(parseToNumber3Decimal(dailyAdjustmentNom.valume_mmscfd2), 24);
       const adjustVolume = parseToNumber6Decimal(dailyAdjustmentNom.valume_mmscfh) ?? divideTo6Decimal(parseToNumber6Decimal(dailyAdjustmentNom.valume_mmscfd), 24);
-      // const adjustEnergy24H = parseToNumber3Decimal(dailyAdjustmentNom.valume_mmscfd2) ?? parseToNumber3Decimal(parseToNumber3Decimal(dailyAdjustmentNom.valume_mmscfh2) * 24);
+      const adjustEnergy24H = parseToNumber3Decimal(dailyAdjustmentNom.valume_mmscfd2) ?? parseToNumber3Decimal(parseToNumber3Decimal(dailyAdjustmentNom.valume_mmscfh2) * 24);
       const adjustVolume24H = parseToNumber6Decimal(dailyAdjustmentNom.valume_mmscfd) ?? parseToNumber6Decimal(parseToNumber6Decimal(dailyAdjustmentNom.valume_mmscfh) * 24);
       const heatingValue = parseToNumber6Decimal(dailyAdjustmentNom.heating_value);
 
@@ -7483,19 +7462,23 @@ export async function getAdjustNom2({ prisma, startDate, endDate }: { prisma: Pr
           String(a.shipper_id_name ?? '').localeCompare(String(b.shipper_id_name ?? '')),
       )
 
-      const reconcileFromHour: number = Math.ceil(adjustTimeMinutes / 60);
-      for (let i = reconcileFromHour; i < 24; i++) {
-        // let maxMember : adjustNomDataType | undefined = undefined;
+      // const reconcileFromHour: number = Math.ceil(adjustTimeMinutes / 60);
+      // for (let i = reconcileFromHour; i < 24; i++) {
+      const uniqueTimeList = [...new Set(adjustedList.flatMap(item => item.timeShow.map(timeShow => timeShow.time)))]
+        .filter(time => timeToMinutes(time) >= adjustTimeMinutes)
+        .sort((a, b) => timeToMinutes(a) - timeToMinutes(b));
+      for (const eachTime of uniqueTimeList) {
+        let maxMember : adjustNomDataType | undefined = undefined;
         let maxMemberPerHour : adjustNomDataType | undefined = undefined;
         let maxMemberMmscfd : adjustNomDataType | undefined = undefined;
         let maxMemberMmscfh : adjustNomDataType | undefined = undefined;
-        // let maxValue : number | undefined = undefined;
+        let maxValue : number | undefined = undefined;
         let maxValuePerHour : number | undefined = undefined;
         let maxValueMmscfd : number | undefined = undefined;
         let maxValueMmscfh : number | undefined = undefined;
         
         const eachHourSumValue: timeShowDataType = {
-          time: `${i.toString().padStart(2, '0')}:00`,
+          time: eachTime, //`${i.toString().padStart(2, '0')}:00`,
           value: 0,
           valueMmscfd: null,
           valuePerHour: null,
@@ -7506,7 +7489,8 @@ export async function getAdjustNom2({ prisma, startDate, endDate }: { prisma: Pr
           isAdjust: false,
         };
         adjustedList.map(target => {
-          const eachHourValue = target.timeShow.find((timeShow) => timeToMinutes(timeShow.time) == i*60)
+          // const eachHourValue = target.timeShow.find((timeShow) => timeToMinutes(timeShow.time) == i*60)
+          const eachHourValue = target.timeShow.find((timeShow) => timeShow.time == eachTime)
           if(eachHourValue){
             if(eachHourValue.energyFromAdjust || eachHourValue.energyFromAdjust == 0){
               eachHourSumValue.energyFromAdjust = eachHourValue.energyFromAdjust
@@ -7521,11 +7505,11 @@ export async function getAdjustNom2({ prisma, startDate, endDate }: { prisma: Pr
               eachHourSumValue.isAdjust = true
             }
             if(eachHourValue.value || eachHourValue.value == 0){
-              // const memberValue = parseToNumber3Decimal(eachHourValue.value)
-              // if (!maxValue || memberValue > maxValue) {
-              //   maxMember = target;
-              //   maxValue = memberValue;
-              // }
+              const memberValue = parseToNumber3Decimal(eachHourValue.value)
+              if (!maxValue || memberValue > maxValue) {
+                maxMember = target;
+                maxValue = memberValue;
+              }
               if(eachHourSumValue.value){
                 eachHourSumValue.value = parseToNumber3Decimal(eachHourSumValue.value + eachHourValue.value)
               }
@@ -7575,16 +7559,18 @@ export async function getAdjustNom2({ prisma, startDate, endDate }: { prisma: Pr
           }
         })
 
-        // if(eachHourSumValue.value != adjustEnergy24H && maxMember){
-        //   const targetTimeShowIndex = maxMember.timeShow.findIndex((timeShow) => timeToMinutes(timeShow.time) == i*60)
-        //   if(targetTimeShowIndex >= 0){
-        //     const diff = parseToNumber3Decimal(adjustEnergy24H - eachHourSumValue.value)
-        //     maxMember.timeShow[targetTimeShowIndex].value = parseToNumber3Decimal(parseToNumber3Decimal(maxMember.timeShow[targetTimeShowIndex].value) + diff)
-        //   }
-        // }
+        if(eachHourSumValue.value != adjustEnergy24H && maxMember){
+          // const targetTimeShowIndex = maxMember.timeShow.findIndex((timeShow) => timeToMinutes(timeShow.time) == i*60)
+          const targetTimeShowIndex = maxMember.timeShow.findIndex((timeShow) => timeShow.time == eachTime)
+          if(targetTimeShowIndex >= 0){
+            const diff = parseToNumber3Decimal(adjustEnergy24H - eachHourSumValue.value)
+            maxMember.timeShow[targetTimeShowIndex].value = parseToNumber3Decimal(parseToNumber3Decimal(maxMember.timeShow[targetTimeShowIndex].value) + diff)
+          }
+        }
 
         if(eachHourSumValue.valueMmscfd != adjustVolume24H && maxMemberMmscfd){
-          const targetTimeShowIndex = maxMemberMmscfd.timeShow.findIndex((timeShow) => timeToMinutes(timeShow.time) == i*60)
+          // const targetTimeShowIndex = maxMemberMmscfd.timeShow.findIndex((timeShow) => timeToMinutes(timeShow.time) == i*60)
+          const targetTimeShowIndex = maxMemberMmscfd.timeShow.findIndex((timeShow) => timeShow.time == eachTime)
           if(targetTimeShowIndex >= 0){
             const diff = parseToNumber6Decimal(adjustVolume24H - eachHourSumValue.valueMmscfd)
             maxMemberMmscfd.timeShow[targetTimeShowIndex].valueMmscfd = parseToNumber6Decimal(parseToNumber6Decimal(maxMemberMmscfd.timeShow[targetTimeShowIndex].valueMmscfd) + diff)
@@ -7592,7 +7578,8 @@ export async function getAdjustNom2({ prisma, startDate, endDate }: { prisma: Pr
         }
 
         if(eachHourSumValue.valuePerHour != adjustEnergy && maxMemberPerHour){
-          const targetTimeShowIndex = maxMemberPerHour.timeShow.findIndex((timeShow) => timeToMinutes(timeShow.time) == i*60)
+          // const targetTimeShowIndex = maxMemberPerHour.timeShow.findIndex((timeShow) => timeToMinutes(timeShow.time) == i*60)
+          const targetTimeShowIndex = maxMemberPerHour.timeShow.findIndex((timeShow) => timeShow.time == eachTime)
           if(targetTimeShowIndex >= 0){
             const diff = parseToNumber3Decimal(adjustEnergy - eachHourSumValue.valuePerHour)
             maxMemberPerHour.timeShow[targetTimeShowIndex].valuePerHour = parseToNumber3Decimal(parseToNumber3Decimal(maxMemberPerHour.timeShow[targetTimeShowIndex].valuePerHour) + diff)
@@ -7600,7 +7587,8 @@ export async function getAdjustNom2({ prisma, startDate, endDate }: { prisma: Pr
         }
 
         if(eachHourSumValue.valueMmscfh != adjustVolume && maxMemberMmscfh){
-          const targetTimeShowIndex = maxMemberMmscfh.timeShow.findIndex((timeShow) => timeToMinutes(timeShow.time) == i*60)
+          // const targetTimeShowIndex = maxMemberMmscfh.timeShow.findIndex((timeShow) => timeToMinutes(timeShow.time) == i*60)
+          const targetTimeShowIndex = maxMemberMmscfh.timeShow.findIndex((timeShow) => timeShow.time == eachTime)
           if(targetTimeShowIndex >= 0){
             const diff = parseToNumber6Decimal(adjustVolume - eachHourSumValue.valueMmscfh)
             maxMemberMmscfh.timeShow[targetTimeShowIndex].valueMmscfh = parseToNumber6Decimal(parseToNumber6Decimal(maxMemberMmscfh.timeShow[targetTimeShowIndex].valueMmscfh) + diff)
@@ -8160,56 +8148,56 @@ export function sumValueByTimeShow(timeShow: timeShowDataType[]) {
       if (timeShowItem.value || timeShowItem.value == 0) {
         const value = parseToNumber3Decimal(timeShowItem.value)
         const activeValue = parseToNumber3Decimal(divideTo8Decimal(value, 60) * activeMinutes);
-        const reverseValue= parseToNumber3Decimal(divideTo8Decimal(activeValue, activeMinutes) * 60);
+        // const reverseValue= parseToNumber3Decimal(divideTo8Decimal(activeValue, activeMinutes) * 60);
         if (sumValue) {
           sumValue = parseToNumber6Decimal(sumValue + activeValue);
         } else {
           sumValue = parseToNumber6Decimal(activeValue);
         }
-        // ตอนเทสเขาใช้ค่าที่เฉลี่ยแล้วปัดของแต่ละ contract มารวมกัน แต่ code เป็นรวมแต่ละ contract ก่อนจะเฉลี่ยเลยต้องเพิ่ม if นี้เข้ามา
-        if(orderByMinutes.length > 1 && reverseValue != value){
-          timeShowItem.value = reverseValue;
-        }
+        // // ตอนเทสเขาใช้ค่าที่เฉลี่ยแล้วปัดของแต่ละ contract มารวมกัน แต่ code เป็นรวมแต่ละ contract ก่อนจะเฉลี่ยเลยต้องเพิ่ม if นี้เข้ามา
+        // if(orderByMinutes.length > 1 && reverseValue != value){
+        //   timeShowItem.value = reverseValue;
+        // }
       }
       if (timeShowItem.valuePerHour || timeShowItem.valuePerHour == 0) {
         const value = parseToNumber3Decimal(timeShowItem.valuePerHour)
         const activeValue = parseToNumber3Decimal(divideTo8Decimal(value, 60) * activeMinutes);
-        const reverseValue = parseToNumber3Decimal(divideTo8Decimal(activeValue, activeMinutes) * 60);
+        // const reverseValue = parseToNumber3Decimal(divideTo8Decimal(activeValue, activeMinutes) * 60);
         if (sumValuePerHour) {
           sumValuePerHour = parseToNumber6Decimal(sumValuePerHour + activeValue);
         } else {
           sumValuePerHour = parseToNumber6Decimal(activeValue);
         }
-        // ตอนเทสเขาใช้ค่าที่เฉลี่ยแล้วปัดของแต่ละ contract มารวมกัน แต่ code เป็นรวมแต่ละ contract ก่อนจะเฉลี่ยเลยต้องเพิ่ม if นี้เข้ามา
-        if(orderByMinutes.length > 1 && reverseValue != value){
-          timeShowItem.valuePerHour = reverseValue;
-        }
+        // // ตอนเทสเขาใช้ค่าที่เฉลี่ยแล้วปัดของแต่ละ contract มารวมกัน แต่ code เป็นรวมแต่ละ contract ก่อนจะเฉลี่ยเลยต้องเพิ่ม if นี้เข้ามา
+        // if(orderByMinutes.length > 1 && reverseValue != value){
+        //   timeShowItem.valuePerHour = reverseValue;
+        // }
       }
       if (timeShowItem.valueMmscfd || timeShowItem.valueMmscfd == 0) {
         const value = parseToNumber6Decimal(timeShowItem.valueMmscfd)
         const activeValue = parseToNumber6Decimal(divideTo8Decimal(value, 60) * activeMinutes);
-        const reverseValue = parseToNumber6Decimal(divideTo8Decimal(activeValue, activeMinutes) * 60);
+        // const reverseValue = parseToNumber6Decimal(divideTo8Decimal(activeValue, activeMinutes) * 60);
         if (sumValueMmscfd) {
           sumValueMmscfd = parseToNumber6Decimal(sumValueMmscfd + activeValue);
         } else {
           sumValueMmscfd = parseToNumber6Decimal(activeValue);
         }
-        if(orderByMinutes.length > 1 && reverseValue != value){
-          timeShowItem.valueMmscfd = reverseValue;
-        }
+        // if(orderByMinutes.length > 1 && reverseValue != value){
+        //   timeShowItem.valueMmscfd = reverseValue;
+        // }
       }
       if (timeShowItem.valueMmscfh || timeShowItem.valueMmscfh == 0) {
         const value = parseToNumber6Decimal(timeShowItem.valueMmscfh)
         const activeValue = parseToNumber6Decimal(divideTo8Decimal(value, 60) * activeMinutes);
-        const reverseValue = parseToNumber6Decimal(divideTo8Decimal(activeValue, activeMinutes) * 60);
+        // const reverseValue = parseToNumber6Decimal(divideTo8Decimal(activeValue, activeMinutes) * 60);
         if (sumValueMmscfh) {
           sumValueMmscfh = parseToNumber6Decimal(sumValueMmscfh + activeValue);
         } else {
           sumValueMmscfh = parseToNumber6Decimal(activeValue);
         }
-        if(orderByMinutes.length > 1 && reverseValue != value){
-          timeShowItem.valueMmscfh = reverseValue;
-        }
+        // if(orderByMinutes.length > 1 && reverseValue != value){
+        //   timeShowItem.valueMmscfh = reverseValue;
+        // }
       }
     });
   }
