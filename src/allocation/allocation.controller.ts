@@ -140,6 +140,8 @@ export class AllocationController implements OnModuleInit {
       .then((res: any) => {
         const executeData = this.allocationService.executeData(
           {
+            startDate: minExecuteDate.toDate(),
+            endDate: maxExecuteDate.toDate(),
             menu: 'Automatic execution'
           },
           null
@@ -148,6 +150,8 @@ export class AllocationController implements OnModuleInit {
       .catch((err: any) => {
         const executeData = this.allocationService.executeData(
           {
+            startDate: minExecuteDate.toDate(),
+            endDate: maxExecuteDate.toDate(),
             menu: 'Automatic execution'
           },
           null
@@ -170,7 +174,8 @@ export class AllocationController implements OnModuleInit {
     // return this.allocationService.allocationManagement(query, req?.user?.sub);
     // return this.allocationService.allocationManagementNewReview(
     // return this.allocationService.allocationManagement2(query, req?.user?.sub)
-    return this.allocationService.allocationManagementFromAllocationReport(query, req?.user?.sub)
+    // return this.allocationService.allocationManagementFromAllocationReport(query, req?.user?.sub)
+    return this.allocationService.allocationManagementWithNomValue(query, req?.user?.sub)
   }
 
   @UseGuards(AuthGuard)
@@ -186,7 +191,7 @@ export class AllocationController implements OnModuleInit {
     const {start_date, end_date, skip, limit} = query
 
    
-    return this.allocationService.allocationManagementFromAllocationReport(query, req?.user?.sub)
+    return this.allocationService.allocationManagementWithNomValue(query, req?.user?.sub)
   }
 
   @UseGuards(AuthGuard)
@@ -480,7 +485,8 @@ export class AllocationController implements OnModuleInit {
     const {start_date, end_date, skip, limit} = query
 
     // return this.allocationService.allocationQuery(query, req?.user?.sub)
-    return this.allocationService.allocationQueryFromAllocationReport(query, req?.user?.sub)
+    // return this.allocationService.allocationQueryFromAllocationReport(query, req?.user?.sub)
+    return this.allocationService.allocationQueryWithNomValue(query, req?.user?.sub)
   }
 
   @UseGuards(AuthGuard)

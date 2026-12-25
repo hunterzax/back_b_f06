@@ -89,6 +89,30 @@ export class CapacityV2Controller {
     }
     const grpcTransform = await this.fileUploadService.UploadFileJSON(file.buffer); // รูปแบบ buff แบบนี้
     const fnJSONtoOBJBook = await this.capacityV2Service.fnJSONtoOBJBook(grpcTransform)
+    let headerToCheck = []
+    try {
+      if(fnJSONtoOBJBook.length > 0){
+        headerToCheck = Object.values(fnJSONtoOBJBook[0])
+      }
+    } catch (error) {
+      headerToCheck = []
+    }
+    if((!headerToCheck.includes('Shipper ID') && !headerToCheck.includes('Shipper Name')) || !headerToCheck.includes('Type of Contract') || !headerToCheck.includes('Contract Code')){
+      if(fnJSONtoOBJBook.length > 1){
+        let headerToCheck2 = []
+        try{
+          headerToCheck2 = Object.values(fnJSONtoOBJBook[1])
+        } catch (error) {
+          headerToCheck2 = []
+        }
+        if(headerToCheck2.includes('Shipper Name') || headerToCheck2.includes('Shipper ID') || headerToCheck2.includes('Type of Contract') || headerToCheck2.includes('Contract Code')){
+          throw new BadRequestException(
+            'Row 1 must be empty. Please ensure that the first row contains no data before proceeding.',
+          );
+        }
+      }
+      throw new Error('Invalid template format. Please use the correct system-generated template.');
+    }
     const grpcTransformBUFF = await this.fileUploadService.UploadFileJSONBook(fnJSONtoOBJBook); // ไม่ได้
     
     const authHeader = req.headers['authorization'];

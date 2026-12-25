@@ -14,6 +14,7 @@ import * as dayjs from 'dayjs'
 import * as utc from 'dayjs/plugin/utc'
 import * as timezone from 'dayjs/plugin/timezone'
 import {getTodayNowAdd7} from 'src/common/utils/date.util'
+import {autoEndRange, autoEndRowData, classifyAutoEndDate} from 'src/common/utils/auto-end-date.util'
 import { Prisma } from '@prisma/client'
 
 dayjs.extend(utc)
@@ -136,30 +137,10 @@ export class AllocationModeService {
         }
       )
 
-    let flagSE = false
-    if (checkSE.length > 0) {
-      for (
-        let i = 0;
-        i < checkSE.length;
-        i++
-      ) {
-        if (
-          dayjs(
-            checkSE[i]
-              ?.start_date
-          ).isAfter(
-            dayjs(start_date)
-          )
-        ) {
-          flagSE = true
-          break
-        }
-      }
-    } else {
-      flagSE = false
-    }
+    const range = autoEndRange(start_date, null)
+    const decision = classifyAutoEndDate(checkSE, range.start, null)
 
-    if (flagSE) {
+    if (decision.action === 'overlap') {
       throw new HttpException(
         {
           status:
@@ -171,7 +152,14 @@ export class AllocationModeService {
       )
     }
     const create =
-      await this.prisma.allocation_mode.create(
+      await this.prisma.$transaction(async (tx) => {
+        if (decision.action === 'autoEnd') {
+          await tx.allocation_mode.updateMany({
+            where: {id: {in: decision.ids}},
+            data: autoEndRowData(range.start, userId)
+          })
+        }
+        return tx.allocation_mode.create(
         {
           data: {
             allocation_mode_type:
@@ -204,6 +192,7 @@ export class AllocationModeService {
           }
         }
       )
+      })
 
     return create
   }

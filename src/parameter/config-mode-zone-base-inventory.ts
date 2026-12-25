@@ -18,6 +18,7 @@ import {
   getTodayStartAdd7
 } from 'src/common/utils/date.util'
 import axios from 'axios'
+import {autoEndRange, autoEndRowData, classifyAutoEndDate} from 'src/common/utils/auto-end-date.util'
 dayjs.extend(isBetween) // เปิดใช้งาน plugin isBetween
 dayjs.extend(utc)
 dayjs.extend(timezone)
@@ -116,22 +117,18 @@ export class ParameterConfigModeZoneBaseInventoryService {
       ...dataWithout
     } = payload
 
-    const checkF =
-      await this.prisma.config_mode_zone_base_inventory.findFirst(
+    const sameKey =
+      await this.prisma.config_mode_zone_base_inventory.findMany(
         {
           where: {
             zone_id: zone_id,
-            mode: dataWithout?.mode,
-            start_date:
-              start_date
-                ? getTodayNowAdd7(
-                    start_date
-                  ).toDate()
-                : null
+            mode: dataWithout?.mode
           }
         }
       )
-    if (checkF) {
+    const range = autoEndRange(start_date, dataWithout?.end_date)
+    const decision = classifyAutoEndDate(sameKey, range.start, range.end)
+    if (decision.action === 'overlap') {
       throw new HttpException(
         {
           status:
@@ -143,7 +140,14 @@ export class ParameterConfigModeZoneBaseInventoryService {
       )
     }
     const configModeZoneBaseInventoryCreate =
-      await this.prisma.config_mode_zone_base_inventory.create(
+      await this.prisma.$transaction(async (tx) => {
+        if (decision.action === 'autoEnd') {
+          await tx.config_mode_zone_base_inventory.updateMany({
+            where: {id: {in: decision.ids}},
+            data: autoEndRowData(range.start, userId)
+          })
+        }
+        return tx.config_mode_zone_base_inventory.create(
         {
           data: {
             ...dataWithout,
@@ -179,6 +183,7 @@ export class ParameterConfigModeZoneBaseInventoryService {
           }
         }
       )
+      })
 
     this.updateModeZoneBaseInventoryToWebSerive(
       configModeZoneBaseInventoryCreate
@@ -207,8 +212,8 @@ export class ParameterConfigModeZoneBaseInventoryService {
         }
       )
 
-    const checkF =
-      await this.prisma.config_mode_zone_base_inventory.findFirst(
+    const sameKey =
+      await this.prisma.config_mode_zone_base_inventory.findMany(
         {
           where: {
             id: {
@@ -226,17 +231,13 @@ export class ParameterConfigModeZoneBaseInventoryService {
                 }
               }
             ],
-            mode: dataWithout?.mode,
-            start_date:
-              start_date
-                ? getTodayNowAdd7(
-                    start_date
-                  ).toDate()
-                : null
+            mode: dataWithout?.mode
           }
         }
       )
-    if (checkF) {
+    const range = autoEndRange(start_date, dataWithout?.end_date)
+    const decision = classifyAutoEndDate(sameKey, range.start, range.end, Number(id))
+    if (decision.action === 'overlap') {
       throw new HttpException(
         {
           status:
@@ -261,7 +262,14 @@ export class ParameterConfigModeZoneBaseInventoryService {
       )
 
     const configModeZoneBaseInventoryEdit =
-      await this.prisma.config_mode_zone_base_inventory.update(
+      await this.prisma.$transaction(async (tx) => {
+        if (decision.action === 'autoEnd') {
+          await tx.config_mode_zone_base_inventory.updateMany({
+            where: {id: {in: decision.ids}},
+            data: autoEndRowData(range.start, userId)
+          })
+        }
+        return tx.config_mode_zone_base_inventory.update(
         {
           where: {
             id: Number(id)
@@ -300,6 +308,7 @@ export class ParameterConfigModeZoneBaseInventoryService {
           }
         }
       )
+      })
 
     this.updateModeZoneBaseInventoryToWebSerive(
       configModeZoneBaseInventoryEdit,

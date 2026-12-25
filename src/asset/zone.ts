@@ -18,6 +18,7 @@ import {
   getTodayStartAdd7
 } from 'src/common/utils/date.util'
 import { Prisma } from '@prisma/client'
+import {autoEndRange, autoEndRowData, classifyAutoEndDate} from 'src/common/utils/auto-end-date.util'
 dayjs.extend(utc)
 dayjs.extend(timezone)
 dayjs.tz.setDefault(
@@ -199,7 +200,7 @@ export class AssetZoneService {
         ).toDate()
       : null // YYYY-MM-DD
     const checkSE =
-      await this.prisma.zone.count(
+      await this.prisma.zone.findMany(
         {
           where: {
             name: dataWithout?.name,
@@ -256,9 +257,10 @@ export class AssetZoneService {
           }
         }
       )
-    const check = checkSE > 0
+    const range = autoEndRange(start_date, end_date)
+    const decision = classifyAutoEndDate(checkSE, range.start, range.end)
 
-    if (check) {
+    if (decision.action === 'overlap') {
       throw new HttpException(
         {
           status:
@@ -271,7 +273,14 @@ export class AssetZoneService {
     }
 
     const zone =
-      await this.prisma.zone.create(
+      await this.prisma.$transaction(async (tx) => {
+        if (decision.action === 'autoEnd') {
+          await tx.zone.updateMany({
+            where: {id: {in: decision.ids}},
+            data: autoEndRowData(range.start, userId)
+          })
+        }
+        return tx.zone.create(
         {
           data: {
             ...dataWithout,
@@ -306,6 +315,7 @@ export class AssetZoneService {
           }
         }
       )
+      })
     await this.prisma.zone_master_quality.create(
       {
         data: {
@@ -352,7 +362,7 @@ export class AssetZoneService {
         ).toDate()
       : null // YYYY-MM-DD
     const checkSE =
-      await this.prisma.zone.count(
+      await this.prisma.zone.findMany(
         {
           where: {
             name: dataWithout?.name,
@@ -412,9 +422,10 @@ export class AssetZoneService {
           }
         }
       )
-    const check = checkSE > 0
+    const range = autoEndRange(start_date, end_date)
+    const decision = classifyAutoEndDate(checkSE, range.start, range.end)
 
-    if (check) {
+    if (decision.action === 'overlap') {
       throw new HttpException(
         {
           status:
@@ -485,7 +496,14 @@ export class AssetZoneService {
     }
 
     const zoneMaster =
-      await this.prisma.zone.update(
+      await this.prisma.$transaction(async (tx) => {
+        if (decision.action === 'autoEnd') {
+          await tx.zone.updateMany({
+            where: {id: {in: decision.ids}},
+            data: autoEndRowData(range.start, userId)
+          })
+        }
+        return tx.zone.update(
         {
           where: {
             id: Number(id)
@@ -512,6 +530,7 @@ export class AssetZoneService {
           }
         }
       )
+      })
     return zoneMaster
   }
 

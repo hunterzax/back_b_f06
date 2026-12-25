@@ -5433,8 +5433,8 @@
     {
       "id": 33,
       "name": "Metering Checking Condition",
-      "seq": 2,
-      "parent": 1004,
+      "seq": 11,
+      "parent": 1005,
       "default_f_view": 1,
       "default_f_create": 1,
       "default_f_edit": 1,

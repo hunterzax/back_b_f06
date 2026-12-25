@@ -1960,6 +1960,7 @@ export class AstosService {
     }
 
     const adjustmentUnit = payload && this.resolveDailyAdjustmentUnit(payload?.daily_adjustment_summary_unit) || "";
+    const parseToNumberFunc = adjustmentUnit === 'MMSCF' ? parseToNumber6Decimal : parseToNumber3Decimal;
 
     // จัดกลุ่ม slot ใน baseIndex ตาม adjCode + point + hour
     // เพื่อใช้ตรวจว่าผลรวมหลังกระจาย daily adjustment ตรงกับค่าเป้าหมาย (valueH) หรือไม่
@@ -2127,6 +2128,7 @@ export class AstosService {
         const adjustVolumePerDay = parseToNumber3Decimal(dailyAdjustmentNom.valume_mmscfd) ?? parseToNumber3Decimal(parseToNumber3Decimal(dailyAdjustmentNom.valume_mmscfh) * 24);
         const adjustVolumePerHour = parseToNumber6Decimal(dailyAdjustmentNom.valume_mmscfh) ?? divideTo6Decimal(parseToNumber6Decimal(dailyAdjustmentNom.valume_mmscfd), 24);
 
+        const partialHourKey = `${adjustGasDay}|${adjustTime}|${point}|${adjustCode}`
         const shouldDeletedKey = `${adjustGasDay}|${shouldDeletedHour}|${point}|${adjustCode}`
         
         for (const dailyAdjustmentGroup of adjust.daily_adjustment_group) {
@@ -2142,6 +2144,17 @@ export class AstosService {
           // หาเวลาที่ไม่ควร adjust (เวลาของ adjustment ที่เกิดขึ้นหลังจากนี้)
           const doNotAdjustAfterTime = activeHistory.length > 0 ? Math.min(...activeHistory.map((history) => history.timeMinutes)) : undefined;
           const shouldBreakAt: number = Math.ceil(doNotAdjustAfterTime / 60);
+          if(adjustTimeMinutes % 60 != 0){
+            if(!adjustValueAtPointAndTime.has(partialHourKey)){
+              adjustValueAtPointAndTime.set(partialHourKey, {
+                minute: adjustTimeMinutes,
+                mmbtud: adjustEnergyPerDay,
+                mmbtuh: adjustEnergyPerHour,
+                mmscfd: adjustVolumePerDay,
+                mmscfh: adjustVolumePerHour,
+              });
+            }
+          }
           if(adjustValueAtPointAndTime.has(shouldDeletedKey)){
             adjustValueAtPointAndTime.delete(shouldDeletedKey);
           }
@@ -2179,7 +2192,7 @@ export class AstosService {
       const [adjCode, shipperId, point] = key.split('|');
       value?.map((item) => {
         // นาทีของ adjustment → ชั่วโมงเริ่มต้นที่ต้องปรับ (เช่น minute 90 → hour 2)
-        const fromHour: number = Math.ceil(item.minute / 60) + 1;
+        const fromHour: number = Math.ceil(item.minute / 60)// + 1;
         for (let i = fromHour; i <= 24; i++) {
           const keyOfBaseIndex = `${gas_day}|${i}|${shipperId}|${point}`;
           const slot = baseIndex.get(keyOfBaseIndex);
@@ -2230,20 +2243,21 @@ export class AstosService {
         const [adjustGasDay, gasHour, point, adjustCode] = key.split('|');
         return adjustGasDay === gas_day && gasHour === groupHour && point === groupPoint && adjustCode === groupAdjCode;
       })
+      if(adjustValueAtPointAndTimeKeys.length > 0){
       for(const key of adjustValueAtPointAndTimeKeys){
         const value = adjustValueAtPointAndTime.get(key);
         const valueH = (adjustmentUnit === 'MMSCF' ? value.mmscfh : value.mmbtuh)
         if(valueH != total){
           // ส่วนต่างที่ต้องชดเชยให้ผลรวมตรงกับ valueH
-          const diff = adjustmentUnit === 'MMSCF' ? parseToNumber6Decimal(valueH - total) : parseToNumber3Decimal(valueH - total);
+          const diff = parseToNumberFunc(valueH - total);
   
           const slot = baseIndex.get(targetKey);
           // ใส่ส่วนต่างเข้า member ที่มีค่าสูงสุด (ลดผลกระทบการกระจายซ้ำหลายที่)
-          maxMember.rec.value = adjustmentUnit === 'MMSCF' ? parseToNumber6Decimal(parseToNumber6Decimal(maxMember.rec.value) + diff) : parseToNumber3Decimal(parseToNumber3Decimal(maxMember.rec.value) + diff);
+          maxMember.rec.value = parseToNumberFunc(parseToNumberFunc(maxMember.rec.value) + diff);
           // คำนวณ slot.total ใหม่จาก members หลังปรับค่า
           slot.total = (slot.members || []).reduce(
             (sum, member) => {
-              const currentValue = adjustmentUnit === 'MMSCF' ? parseToNumber6Decimal(member.rec?.value) : parseToNumber3Decimal(member.rec?.value);
+              const currentValue = parseToNumberFunc(member.rec?.value);
               if(currentValue || currentValue === 0){
                 if(sum){
                   return parseToNumber6Decimal(sum + currentValue);
@@ -2259,6 +2273,69 @@ export class AstosService {
             undefined,
           );
           baseIndex.set(targetKey, slot);
+        }
+      }
+      }
+      else{
+        // กรณีไม่เจอ adjustment แบบเต็มชั่วโมง (gasHour เป็นเลขชั่วโมงอย่างเดียว)
+        // ให้หา adjustment แบบ partial hour แทน (gasHour เป็นรูปแบบ "HH:mm" เช่น 14:30)
+        // โดย map นาทีนั้นไปยังชั่วโมงปลายทางที่ต้อง reconcile (ceil(minutes/60))
+        const adjustValueAtPartialHourPointAndTimeKeys = Array.from(adjustValueAtPointAndTime.keys()).filter((key) => {
+          const [adjustGasDay, gasHour, point, adjustCode] = key.split('|');
+          if(gasHour.includes(':')){
+            const adjustTimeMinutes = timeToMinutes(gasHour);
+            // นาทีของ adjustment → ชั่วโมงที่ได้รับผล (เช่น 14:30 → hour 15)
+            const hourToMatchKey: number = Math.ceil(adjustTimeMinutes / 60);
+            return adjustGasDay === gas_day && `${hourToMatchKey}` === groupHour && point === groupPoint && adjustCode === groupAdjCode;
+          }
+          return false;
+        })
+        
+        if(adjustValueAtPartialHourPointAndTimeKeys.length > 0){
+          const [targetGasDay, targetGasHour, targetShipperId, targetPoint] = targetKey.split('|');
+
+          for(const key of adjustValueAtPartialHourPointAndTimeKeys){
+            const [adjustGasDay, gasHour, point, adjustCode] = key.split('|');
+            // gasHour เช่น "14:30" → previousHour=14, minuteToCal=30
+            // ช่วงก่อนนาที adjust ใช้ค่าชั่วโมงก่อนหน้า, ช่วงหลังใช้ค่า adjustment
+            const [previousHour, minuteToCalString] = gasHour.split(':')
+            const minuteToCal = parseToNumberFunc(minuteToCalString);
+            const keyOfBaseIndex = `${targetGasDay}|${previousHour}|${targetShipperId}|${targetPoint}`;
+            const previousValue = parseToNumberFunc(baseIndex.get(keyOfBaseIndex)?.total);
+            // สัดส่วนค่าชั่วโมงก่อนหน้าในช่วงนาที 0 → minuteToCal
+            const effectivePreviousValue = parseToNumberFunc((previousValue / 60) * minuteToCal);
+            const value = adjustValueAtPointAndTime.get(key);
+            const valueH = (adjustmentUnit === 'MMSCF' ? value.mmscfh : value.mmbtuh)
+            // สัดส่วนค่า adjustment ในช่วงนาที minuteToCal → 60
+            const effectiveValueH = parseToNumberFunc((valueH / 60) * (60 - minuteToCal));
+            // ค่าเป้าหมายของชั่วโมงนี้หลัง blend แบบ partial hour
+            const finalValueOfPartialHour = parseToNumberFunc(effectivePreviousValue + effectiveValueH);
+            // ส่วนต่างที่ต้องชดเชยให้ผลรวม (total) ตรงกับค่าเป้าหมายหลัง blend
+            const diff = parseToNumberFunc(finalValueOfPartialHour - total);
+  
+            const slot = baseIndex.get(targetKey);
+            // ใส่ส่วนต่างเข้า member ที่มีค่าสูงสุด (ลดผลกระทบการกระจายซ้ำหลายที่)
+            maxMember.rec.value = parseToNumberFunc(parseToNumberFunc(maxMember.rec.value) + diff);
+            // คำนวณ slot.total ใหม่จาก members หลังปรับค่า
+            slot.total = (slot.members || []).reduce(
+              (sum, member) => {
+                const currentValue = parseToNumberFunc(member.rec?.value);
+                if(currentValue || currentValue === 0){
+                  if(sum){
+                    return parseToNumber6Decimal(sum + currentValue);
+                  }
+                  else{
+                    return currentValue;
+                  }
+                }
+                else{
+                  return sum;
+                }
+              },
+              undefined,
+            );
+            baseIndex.set(targetKey, slot);
+          }
         }
       }
     };

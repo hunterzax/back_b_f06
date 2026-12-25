@@ -2998,6 +2998,15 @@ export class AccountManageService {
     return await this.jwtService.signAsync(payload)
   }
 
+  deToken(token_: string) {
+    const decoded = this.jwtService.decode(token_) as {
+      iat?: number
+      exp?: number
+    } | null
+
+    return decoded
+  }
+
   async findAccountDate({ username, pass }) {
     const user: any = await this.prisma.account.findUnique({
       where: {

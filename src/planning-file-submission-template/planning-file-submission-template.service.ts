@@ -20,10 +20,8 @@ import * as utc from 'dayjs/plugin/utc'
 import * as timezone from 'dayjs/plugin/timezone'
 
 import * as isBetween from 'dayjs/plugin/isBetween' // นำเข้า plugin isBetween
-import {
-  checkStartEndBoom,
-  getTodayNowAdd7
-} from 'src/common/utils/date.util'
+import {getTodayNowAdd7} from 'src/common/utils/date.util'
+import {autoEndRange, autoEndRowData, classifyAutoEndDate} from 'src/common/utils/auto-end-date.util'
 
 dayjs.extend(isBetween) // เปิดใช้งาน plugin isBetween
 dayjs.extend(utc)
@@ -261,33 +259,10 @@ export class PlanningFileSubmissionTemplateService {
           }
         }
       )
-    let flagSE = false
+    const range = autoEndRange(start_date, end_date)
+    const decision = classifyAutoEndDate(checkSE, range.start, range.end)
 
-    if (checkSE.length > 0) {
-      for (
-        let i = 0;
-        i < checkSE.length;
-        i++
-      ) {
-        const isOverlap =
-          await checkStartEndBoom(
-            checkSE[i]
-              ?.start_date,
-            checkSE[i]
-              ?.end_date,
-            start_date,
-            end_date
-          )
-        if (isOverlap) {
-          flagSE = true
-          break
-        }
-      }
-    } else {
-      flagSE = false
-    }
-
-    if (flagSE) {
+    if (decision.action === 'overlap') {
       throw new HttpException(
         {
           status:
@@ -301,7 +276,14 @@ export class PlanningFileSubmissionTemplateService {
       let nowCre =
         getTodayNowAdd7()
       const create =
-        await this.prisma.planning_file_submission_template.create(
+        await this.prisma.$transaction(async (tx) => {
+          if (decision.action === 'autoEnd') {
+            await tx.planning_file_submission_template.updateMany({
+              where: {id: {in: decision.ids}},
+              data: autoEndRowData(range.start, userId)
+            })
+          }
+          return tx.planning_file_submission_template.create(
           {
             data: {
               ...(!!term_type_id && {
@@ -343,6 +325,7 @@ export class PlanningFileSubmissionTemplateService {
             }
           }
         )
+        })
       let nomArr: any = []
       for (
         let i = 0;
@@ -422,33 +405,10 @@ export class PlanningFileSubmissionTemplateService {
           }
         }
       )
-    let flagSE = false
+    const range = autoEndRange(start_date, end_date)
+    const decision = classifyAutoEndDate(checkSE, range.start, range.end)
 
-    if (checkSE.length > 0) {
-      for (
-        let i = 0;
-        i < checkSE.length;
-        i++
-      ) {
-        const isOverlap =
-          await checkStartEndBoom(
-            checkSE[i]
-              ?.start_date,
-            checkSE[i]
-              ?.end_date,
-            start_date,
-            end_date
-          )
-        if (isOverlap) {
-          flagSE = true
-          break
-        }
-      }
-    } else {
-      flagSE = false
-    }
-
-    if (flagSE) {
+    if (decision.action === 'overlap') {
       throw new HttpException(
         {
           status:
@@ -462,7 +422,14 @@ export class PlanningFileSubmissionTemplateService {
       let nowCre =
         getTodayNowAdd7()
       const create =
-        await this.prisma.planning_file_submission_template.update(
+        await this.prisma.$transaction(async (tx) => {
+          if (decision.action === 'autoEnd') {
+            await tx.planning_file_submission_template.updateMany({
+              where: {id: {in: decision.ids}},
+              data: autoEndRowData(range.start, userId)
+            })
+          }
+          return tx.planning_file_submission_template.update(
           {
             where: {
               id: Number(id)
@@ -507,6 +474,7 @@ export class PlanningFileSubmissionTemplateService {
             }
           }
         )
+        })
       await this.prisma.planning_file_submission_template_nom.deleteMany(
         {
           where: {

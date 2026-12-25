@@ -1048,7 +1048,7 @@ export function getBalanceReportAccumulatedData(accumData: balanceReportDataType
   const minInventory = parseToNumber6Decimal(data['Min Inventory'])
   const instructedFlow = parseToNumber6Decimal(data['Instructed Flow'])
 
-  if (entryPoint) {
+  if (entryPoint || entryPoint == 0) {
     if (accumData['Entry Point']) {
       accumData['Entry Point'] = parseToNumber6Decimal(accumData['Entry Point'] + entryPoint)
     } else {
@@ -1056,7 +1056,7 @@ export function getBalanceReportAccumulatedData(accumData: balanceReportDataType
     }
   }
 
-  if (exit) {
+  if (exit || exit == 0) {
     if (accumData['Exit']) {
       accumData['Exit'] = parseToNumber6Decimal(accumData['Exit'] + exit)
     } else {
@@ -1064,7 +1064,7 @@ export function getBalanceReportAccumulatedData(accumData: balanceReportDataType
     }
   }
 
-  if (entryExit) {
+  if (entryExit || entryExit == 0) {
     if (accumData['Entry - Exit']) {
       accumData['Entry - Exit'] = parseToNumber6Decimal(accumData['Entry - Exit'] + entryExit)
     } else {
@@ -1072,7 +1072,7 @@ export function getBalanceReportAccumulatedData(accumData: balanceReportDataType
     }
   }
 
-  if (fuelGas) {
+  if (fuelGas || fuelGas == 0) {
     if (accumData['Fuel Gas']) {
       accumData['Fuel Gas'] = parseToNumber6Decimal(accumData['Fuel Gas'] + fuelGas)
     } else {
@@ -1080,7 +1080,7 @@ export function getBalanceReportAccumulatedData(accumData: balanceReportDataType
     }
   }
 
-  if (balancingGas) {
+  if (balancingGas || balancingGas == 0) {
     if (accumData['Balancing Gas']) {
       accumData['Balancing Gas'] = parseToNumber6Decimal(accumData['Balancing Gas'] + balancingGas)
     } else {
@@ -1088,7 +1088,7 @@ export function getBalanceReportAccumulatedData(accumData: balanceReportDataType
     }
   }
 
-  if (changeMinInventory) {
+  if (changeMinInventory || changeMinInventory == 0) {
     if (accumData['Change Min Inventory']) {
       accumData['Change Min Inventory'] = parseToNumber6Decimal(accumData['Change Min Inventory'] + changeMinInventory)
     } else {
@@ -1096,7 +1096,7 @@ export function getBalanceReportAccumulatedData(accumData: balanceReportDataType
     }
   }
 
-  if (shrinkagate) {
+  if (shrinkagate || shrinkagate == 0) {
     if (accumData['Shrinkagate']) {
       accumData['Shrinkagate'] = parseToNumber6Decimal(accumData['Shrinkagate'] + shrinkagate)
     } else {
@@ -1104,7 +1104,7 @@ export function getBalanceReportAccumulatedData(accumData: balanceReportDataType
     }
   }
 
-  if (commissioning) {
+  if (commissioning || commissioning == 0) {
     if (accumData['Commissioning']) {
       accumData['Commissioning'] = parseToNumber6Decimal(accumData['Commissioning'] + commissioning)
     } else {
@@ -1112,7 +1112,7 @@ export function getBalanceReportAccumulatedData(accumData: balanceReportDataType
     }
   }
 
-  if (gasVent) {
+  if (gasVent || gasVent == 0) {
     if (accumData['Gas Vent']) {
       accumData['Gas Vent'] = parseToNumber6Decimal(accumData['Gas Vent'] + gasVent)
     } else {
@@ -1120,7 +1120,7 @@ export function getBalanceReportAccumulatedData(accumData: balanceReportDataType
     }
   }
 
-  if (otherGas) {
+  if (otherGas || otherGas == 0) {
     if (accumData['Other Gas']) {
       accumData['Other Gas'] = parseToNumber6Decimal(accumData['Other Gas'] + otherGas)
     } else {
@@ -1128,7 +1128,7 @@ export function getBalanceReportAccumulatedData(accumData: balanceReportDataType
     }
   }
 
-  if (imbalance) {
+  if (imbalance || imbalance == 0) {
     if (accumData['Imbalance']) {
       accumData['Imbalance'] = parseToNumber6Decimal(accumData['Imbalance'] + imbalance)
     } else {
@@ -1136,7 +1136,7 @@ export function getBalanceReportAccumulatedData(accumData: balanceReportDataType
     }
   }
 
-  if (imbalancePercen) {
+  if (imbalancePercen || imbalancePercen == 0) {
     if (accumData['ImbalancePercen']) {
       accumData['ImbalancePercen'] = parseToNumber6Decimal(accumData['ImbalancePercen'] + imbalancePercen)
     } else {
@@ -1144,7 +1144,7 @@ export function getBalanceReportAccumulatedData(accumData: balanceReportDataType
     }
   }
 
-  if (accImbqalance) {
+  if (accImbqalance || accImbqalance == 0) {
     if (accumData['Acc. Imbqalance']) {
       accumData['Acc. Imbqalance'] = parseToNumber6Decimal(accumData['Acc. Imbqalance'] + accImbqalance)
     } else {
@@ -1152,7 +1152,7 @@ export function getBalanceReportAccumulatedData(accumData: balanceReportDataType
     }
   }
 
-  if (minInventory) {
+  if (minInventory || minInventory == 0) {
     if (accumData['Min Inventory']) {
       accumData['Min Inventory'] = parseToNumber6Decimal(accumData['Min Inventory'] + minInventory)
     } else {
@@ -1160,7 +1160,7 @@ export function getBalanceReportAccumulatedData(accumData: balanceReportDataType
     }
   }
 
-  if (instructedFlow) {
+  if (instructedFlow || instructedFlow == 0) {
     if (accumData['Instructed Flow']) {
       accumData['Instructed Flow'] = parseToNumber6Decimal(accumData['Instructed Flow'] + instructedFlow)
     } else {

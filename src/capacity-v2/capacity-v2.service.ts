@@ -39,6 +39,7 @@ import { isMatch } from 'src/common/utils/allocation.util';
 import { parseToNumber, parseToNumber3Decimal, parseToNumber6Decimal } from 'src/common/utils/number.util';
 import { CallReceivedService } from 'src/call-received/call-received.service';
 import { middleNotiInapp } from 'src/common/utils/inapp.util';
+import { numberToExcelColumn } from 'src/common/utils/export.util';
 dayjs.extend(isSameOrBefore); // เปิดใช้งาน plugin isSameOrBefore
 dayjs.extend(isBetween); // เปิดใช้งาน plugin isBetween
 dayjs.extend(utc);
@@ -232,6 +233,31 @@ export class CapacityV2Service {
       .sort((a, b) => Number(a[0]) - Number(b[0]))
       .map(([, v]) => v);
 
+    const validateList: string[] = []
+    const notEmptyHeaderIndexList = Object.keys(resultTranform?.[0])?.map(key => parseToNumber(key))?.filter(key => key > 2)
+    if(notEmptyHeaderIndexList.length > 0){
+      notEmptyHeaderIndexList.map(index => {
+        validateList.push(`Row 2 Column ${numberToExcelColumn(index)} must be empty`)
+      })
+    }
+
+    const notEmptyHeaderValueIndexList = Object.keys(resultTranform?.[1])?.map(key => parseToNumber(key))?.filter(key => key > 2)
+    if(notEmptyHeaderValueIndexList.length > 0){
+      notEmptyHeaderValueIndexList.map(index => {
+        validateList.push(`Row 3 Column ${numberToExcelColumn(index)} must be empty`)
+      })
+    }
+
+    if(validateList.length > 0){
+      throw new HttpException(
+        {
+          status: HttpStatus.BAD_REQUEST,
+          error: validateList.join('<br/>'),
+        },
+        HttpStatus.BAD_REQUEST,
+      );
+    }
+      
     const checkShipperIDorName = resultTranform?.[0]?.[0] === "Shipper Name" ? 1 : resultTranform?.[0]?.[0] === "Shipper ID" ? 2 : null
 
     const entryValueIndex = fnIndex_(resultTranform, "Entry");
@@ -872,11 +898,12 @@ export class CapacityV2Service {
     }
     let contract_code = resultContractCode[0];
 
-    const checkContractCode = await this.prisma.contract_code.findFirst({
+    let checkContractCode = await this.prisma.contract_code.findFirst({
       select: {
         id: true,
         contract_code: true,
         status_capacity_request_management: true,
+        status_capacity_request_management_process_id: true,
         file_period_mode: true,
         fixdayday: true,
         todayday: true,
@@ -892,6 +919,34 @@ export class CapacityV2Service {
         contract_code: contract_code,
       },
     });
+    if(contractCode.includes('_Amd') && (checkContractCode.status_capacity_request_management_process_id == 2 || checkContractCode.status_capacity_request_management_process_id == 3)){
+      // contractCode มี _Amd และ สัญญาต้นก็ยังไม่เริ่ม
+      // เลยลองไม่ให้สัญญาต้นมาแทนเหมือนเคสอื่นๆดู
+      const existAmdContractCode = await this.prisma.contract_code.findFirst({
+        select: {
+          id: true,
+          contract_code: true,
+          status_capacity_request_management: true,
+          status_capacity_request_management_process_id: true,
+          file_period_mode: true,
+          fixdayday: true,
+          todayday: true,
+          group: {
+            select: {
+              name: true,
+              id_name: true,
+            },
+          },
+          term_type_id: true,
+        },
+        where: {
+          contract_code: contractCode,
+        },
+      });
+      if(existAmdContractCode){
+        checkContractCode = existAmdContractCode;
+      }
+    }
     if (checkContractCode) {
       if (checkContractCode?.term_type_id !== typeOfContractText) {
         throw new HttpException(
@@ -1647,7 +1702,7 @@ export class CapacityV2Service {
       throw new HttpException(
         {
           status: HttpStatus.BAD_REQUEST,
-          error: 'Total Entry & Total Exit is NOT match.',
+          error: 'Sum of each point and Total Entry is NOT match.',
           data: entryCompareNotMatch,
         },
         HttpStatus.BAD_REQUEST,
@@ -1658,7 +1713,7 @@ export class CapacityV2Service {
       throw new HttpException(
         {
           status: HttpStatus.BAD_REQUEST,
-          error: 'Total Entry & Total Exit is NOT match.',
+          error: 'Sum of each point and Total Exit is NOT match.',
           data: exitCompareNotMatch,
         },
         HttpStatus.BAD_REQUEST,
@@ -1791,7 +1846,7 @@ export class CapacityV2Service {
     let idTemp = null;
     let tyTmp = null;
 
-    const ckAreaDup = [...newEntry, ...newExit]?.map((ar: any) => ar?.area);
+    const ckAreaDup = [...newEntry, ...newExit].map((ar: any) => ar?.area).filter((area: any) => !!area);
     const hasDuplicate = new Set(ckAreaDup).size !== ckAreaDup.length;
 
     const ckPointDup = [...newEntry, ...newExit]?.map((ar: any) => ar?.contract_point);
@@ -2354,11 +2409,12 @@ export class CapacityV2Service {
     }
     let contract_code = resultContractCode[0];
 
-    const checkContractCode = await this.prisma.contract_code.findFirst({
+    let checkContractCode = await this.prisma.contract_code.findFirst({
       select: {
         id: true,
         contract_code: true,
         status_capacity_request_management: true,
+        status_capacity_request_management_process_id: true,
         file_period_mode: true,
         fixdayday: true,
         todayday: true,
@@ -2374,6 +2430,34 @@ export class CapacityV2Service {
         contract_code: contract_code,
       },
     });
+    if(contractCode.includes('_Amd') && (checkContractCode.status_capacity_request_management_process_id == 2 || checkContractCode.status_capacity_request_management_process_id == 3)){
+      // contractCode มี _Amd และ สัญญาต้นก็ยังไม่เริ่ม
+      // เลยลองไม่ให้สัญญาต้นมาแทนเหมือนเคสอื่นๆดู
+      const existAmdContractCode = await this.prisma.contract_code.findFirst({
+        select: {
+          id: true,
+          contract_code: true,
+          status_capacity_request_management: true,
+          status_capacity_request_management_process_id: true,
+          file_period_mode: true,
+          fixdayday: true,
+          todayday: true,
+          group: {
+            select: {
+              name: true,
+              id_name: true,
+            },
+          },
+          term_type_id: true,
+        },
+        where: {
+          contract_code: contractCode,
+        },
+      });
+      if(existAmdContractCode){
+        checkContractCode = existAmdContractCode;
+      }
+    }
     if (checkContractCode) {
       if (checkContractCode?.term_type_id !== typeOfContractText) {
         throw new HttpException(
@@ -3131,7 +3215,7 @@ export class CapacityV2Service {
       throw new HttpException(
         {
           status: HttpStatus.BAD_REQUEST,
-          error: 'Total Entry & Total Exit is NOT match.',
+          error: 'Sum of each point and Total Entry is NOT match.',
           data: entryCompareNotMatch,
         },
         HttpStatus.BAD_REQUEST,
@@ -3142,7 +3226,7 @@ export class CapacityV2Service {
       throw new HttpException(
         {
           status: HttpStatus.BAD_REQUEST,
-          error: 'Total Entry & Total Exit is NOT match.',
+          error: 'Sum of each point and Total Exit is NOT match.',
           data: exitCompareNotMatch,
         },
         HttpStatus.BAD_REQUEST,
@@ -3273,7 +3357,7 @@ export class CapacityV2Service {
     let idTemp = null;
     let tyTmp = null;
 
-    const ckAreaDup = [...newEntry, ...newExit]?.map((ar: any) => ar?.area);
+    const ckAreaDup = [...newEntry, ...newExit].map((ar: any) => ar?.area).filter((area: any) => !!area);
     const hasDuplicate = new Set(ckAreaDup).size !== ckAreaDup.length;
 
     const ckPointDup = [...newEntry, ...newExit]?.map((ar: any) => ar?.contract_point);
@@ -5308,12 +5392,12 @@ export class CapacityV2Service {
     // let contract_code = resultContractCode[0];
     let contract_code = contractCode;
 
-    const checkContractCode = await this.prisma.contract_code.findFirst({
+    let checkContractCode = await this.prisma.contract_code.findFirst({
       select: {
         id: true,
         contract_code: true,
-        contract_start_date: true,
         status_capacity_request_management: true,
+        status_capacity_request_management_process_id: true,
         file_period_mode: true,
         fixdayday: true,
         todayday: true,
@@ -5329,6 +5413,34 @@ export class CapacityV2Service {
         contract_code: contract_code,
       },
     });
+    if(contractCode.includes('_Amd') && (checkContractCode.status_capacity_request_management_process_id == 2 || checkContractCode.status_capacity_request_management_process_id == 3)){
+      // contractCode มี _Amd และ สัญญาต้นก็ยังไม่เริ่ม
+      // เลยลองไม่ให้สัญญาต้นมาแทนเหมือนเคสอื่นๆดู
+      const existAmdContractCode = await this.prisma.contract_code.findFirst({
+        select: {
+          id: true,
+          contract_code: true,
+          status_capacity_request_management: true,
+          status_capacity_request_management_process_id: true,
+          file_period_mode: true,
+          fixdayday: true,
+          todayday: true,
+          group: {
+            select: {
+              name: true,
+              id_name: true,
+            },
+          },
+          term_type_id: true,
+        },
+        where: {
+          contract_code: contractCode,
+        },
+      });
+      if(existAmdContractCode){
+        checkContractCode = existAmdContractCode;
+      }
+    }
     if (checkContractCode) {
       // ck type
       if (checkContractCode?.term_type_id !== typeOfContractText) {

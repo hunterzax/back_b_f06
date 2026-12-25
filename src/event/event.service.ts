@@ -25,6 +25,7 @@ import * as nodemailer from 'nodemailer'
 import JSZip from 'jszip'
 import {dcimal3, dcimal6, parseToNumber} from 'src/common/utils/number.util'
 import {sendEmailProviderCustomDocs, emailNotificationDAM, emailGetpermissionEmailShipper, emailGetpermissionEmailTSO, emailGetpermissionEmailShipperGroupEmail} from 'src/common/utils/email'
+import { Prisma } from '@prisma/client'
 
 dayjs.extend(isBetween)
 dayjs.extend(utc)
@@ -45,7 +46,7 @@ export class EventService {
     const ip = req?.headers?.['x-forwarded-for'] || req?.ip
     return {
       ip: ip,
-      sub: (req?.user?.sub || -1),
+      sub: req?.user?.sub || -1,
       first_name: req?.user?.first_name,
       last_name: req?.user?.last_name,
       username: req?.user?.username,
@@ -286,17 +287,18 @@ export class EventService {
         }
       }
     })
-    const result2 = eventDocMasterID ? await this.prisma.event_document.findFirst({
-      where: {
-        event_runnumber_id: Number(id),
-        ref_document: null,
-        event_doc_master_id: eventDocMasterID
-      },
-      // include: {
-      //   user_type: true
-      // }
-    })
-    : undefined
+    const result2 = eventDocMasterID
+      ? await this.prisma.event_document.findFirst({
+          where: {
+            event_runnumber_id: Number(id),
+            ref_document: null,
+            event_doc_master_id: eventDocMasterID
+          }
+          // include: {
+          //   user_type: true
+          // }
+        })
+      : undefined
     const rData = this.mapDataEventOffspacGas(result, actionUserTypeId || result2?.user_type_id || result.user_type_id, groupId)
     return rData
   }
@@ -352,21 +354,6 @@ export class EventService {
               }
             : {}
 
-    // // STEP 1: ดึง id ทั้งหมด (ตามเงื่อนไข)
-    //   const allIdsResult = await this.prisma.event_runnumber.findMany({
-    //     where: {
-    //       ...(userTypeId === 3 && { group_id: groupId }),
-    //       event_nember: { contains: eventCode },
-    //       ...(EventStatus && { event_status_id: Number(EventStatus) }),
-    //       ...eventDateCondition,
-    //     },
-    //     orderBy: [{ id: 'desc' }],
-    //     select: { id: true },
-    //   });
-
-    //   const allIds = allIdsResult.map((r) => r.id);
-    //   const pagedIds = allIds.slice(offset_, offset_ + limit_);
-
     const result = await this.prisma.event_runnumber.findMany({
       // where: { id: { in: pagedIds } },
       where: {
@@ -385,13 +372,17 @@ export class EventService {
           ],
           event_document: {
             some: {
-              OR: [
-                {event_doc_master_id: {not: 2}},
-                {event_doc_status_id: {not: 1}}
-              ]
+              OR: [{event_doc_master_id: {notIn: [2, 3]}}, {event_doc_status_id: {not: 1}}]
             }
           }
-        }), // รับปรับ
+        }),
+        ...((userTypeId === 1 || userTypeId === 2) && {
+          event_document: {
+            some: {
+              OR: [{event_doc_master_id: {not: 1}}, {event_doc_status_id: {not: 1}}]
+            }
+          }
+        }),
 
         event_nember: {
           contains: (eventCode && eventCode?.toUpperCase()) || ''
@@ -532,7 +523,6 @@ export class EventService {
         {id: 'desc'}
       ]
     })
-    // const result = pagedIds.map(id => nosortedResult.find(r => r.id === id));
 
     const newData = result?.map((e: any) => {
       const rData = this.mapDataEventOffspacGas(e, userTypeId, groupId)
@@ -553,7 +543,19 @@ export class EventService {
                 }
               }
             }
-          ]
+          ],
+          event_document: {
+            some: {
+              OR: [{event_doc_master_id: {notIn: [2, 3]}}, {event_doc_status_id: {not: 1}}]
+            }
+          }
+        }),
+        ...((userTypeId === 1 || userTypeId === 2) && {
+          event_document: {
+            some: {
+              OR: [{event_doc_master_id: {not: 1}}, {event_doc_status_id: {not: 1}}]
+            }
+          }
         }),
         event_nember: {
           contains: (eventCode && eventCode?.toUpperCase()) || ''
@@ -569,6 +571,18 @@ export class EventService {
       total: count,
       data: newData
     }
+  }
+
+  documentVersion(document: any) {
+    const matchedVersion = `${document?.version_text ?? ''}`.match(/\d+/)
+    if (matchedVersion) return Number(matchedVersion[0])
+    return Number(document?.seq) || 0
+  }
+
+  keepLatestVersion(documents: any[] | undefined) {
+    if (!documents?.length) return documents
+    const latestVersion = Math.max(...documents.map((document: any) => this.documentVersion(document)))
+    return documents.filter((document: any) => this.documentVersion(document) === latestVersion)
   }
 
   mapDataEventOffspacGas(e: any, userTypeId: any, groupId?: any) {
@@ -589,11 +603,30 @@ export class EventService {
         (f: any) => f?.event_doc_master_id === 2 && f?.group_id === groupId // เป็น obj 1
       )
 
+      const doc3List = event_document?.filter(
+        (f: any) => f?.event_doc_master_id === 3 && f?.group_id === groupId
+      )
+      if(doc3List.length > 0){
+        const mainDoc = event_document.find((f:any) => f?.event_doc_master_id === 3 && !f?.ref_document)
+        const isTsoSubmit = mainDoc?.event_document_action?.some((f:any) => (f?.event_doc_status_id === 2 || f?.event_doc_status_id == 5) && (f?.user_type_id == 1 || f?.user_type_id == 2))
+        const isShipperSubmit = mainDoc?.event_document_action?.some((f:any) => f?.event_doc_status_id === 2 && (f?.user_type_id == 3 || f?.user_type_id == 4))
+        if(isTsoSubmit && isShipperSubmit){
+          document3 = event_document?.find(
+            (f: any) => f?.event_doc_master_id === 3 && f?.group_id === groupId && f?.doc3_input_shipper_doc_quality == '2' && f?.ref_document
+          )
+        }
+      }
+      if(!document3){
       document3 = event_document?.find(
         (f: any) => f?.event_doc_master_id === 3 && f?.group_id === groupId // เป็น obj 1
       )
-      if(!document3){
+      }
+      if (!document3) {
         document3 = event_document?.find((f: any) => f.event_doc_master_id == 3 && f.event_doc_status_id != 1 && (f.user_type_id == 1 || f.user_type_id == 2))
+      }
+      
+      if(document3){
+        document3.ref_document_data = event_document?.find((f: any) => f?.event_doc_master_id === 3 && !f?.ref_document && f?.id !== document3?.id) ?? null
       }
     } else {
       // tso | อื่นๆ
@@ -606,7 +639,7 @@ export class EventService {
       document2TSOID = event_document?.find(
         (f: any) => f?.event_doc_master_id === 2 && f?.ref_document === null // เป็น [] shipper only สำหรับนับ
       )?.id
-      console.log('event_document : ', event_document)
+      
       document3 = event_document?.filter(
         // (f: any) => f?.event_doc_master_id === 3 && (f?.ref_document !== null || f?.event_doc_status_id === 1) // เป็น [] shipper only สำหรับนับ
         (f: any) => f?.event_doc_master_id === 3 // เป็น [] shipper only สำหรับนับ
@@ -811,6 +844,7 @@ export class EventService {
   async doc1Create(payload: any, userId: any) {
     const {
       event_date,
+      event_doc_status_id,
       input_delivery_point_at_the_scene,
       input_date_time_of_the_incident,
       input_gas_quality_is_not_in_the_gas_quality_requirements,
@@ -830,8 +864,8 @@ export class EventService {
     const result = await this.prisma.$transaction(
       async (prisma) => {
         const newDate = getTodayNowAdd7()
-        const todayStart = getYearStartAdd7().toDate()
-        const todayEnd = getYearEndAdd7().toDate()
+        const todayStart = getTodayStartAdd7().toDate()
+        const todayEnd = getTodayEndAdd7().toDate()
 
         const group = await this.prisma.group.findFirst({
           where: {
@@ -871,7 +905,7 @@ export class EventService {
             }
           }
         })
-        const eventNumber = `${newDate.format('YYYY')}-OSG-${(eventNumberCount > 0 ? eventNumberCount + 1 : 1).toString().padStart(4, '0')}`
+        const eventNumber = `${newDate.format('YYYYMMDD')}-OSG-${(eventNumberCount > 0 ? eventNumberCount + 1 : 1).toString().padStart(2, '0')}`
 
         const createEventRunnumber = await prisma.event_runnumber.create({
           data: {
@@ -937,7 +971,7 @@ export class EventService {
             event_doc_status: {
               connect: {
                 // id: 2
-                id: 1
+                id: event_doc_status_id || 1
               }
             },
             group: {
@@ -1021,7 +1055,7 @@ export class EventService {
             event_doc_status: {
               connect: {
                 // id: 2
-                id: 1
+                id: event_doc_status_id || 1
               }
             },
             group: {
@@ -1139,6 +1173,8 @@ export class EventService {
 
     const excelBuffer = await this.doc1PDF(result?.createEventDocument?.id, null, null, true)
 
+    // https://app.clickup.com/t/9018502823/86exmx0v6
+
     // try {
     //   // userId
     //   const emailCreate = await this.prisma.account.findFirst({
@@ -1177,7 +1213,7 @@ export class EventService {
   }
 
   async doc1Action(id: any, payload: any, userId: any) {
-    const {event_doc_status_id, input_note} = payload
+    const {event_doc_status_id, input_note, zone_ck, zone_other, zone_text} = payload
 
     const group = await this.prisma.group.findFirst({
       where: {
@@ -1197,7 +1233,7 @@ export class EventService {
         name: true
       }
     })
-    
+
     const result = await this.prisma.$transaction(
       async (prisma) => {
         const userTypeId = group?.user_type?.id
@@ -1228,9 +1264,32 @@ export class EventService {
         }
 
         if (event_doc_status_id === 2) {
+          const getEventDocument = await prisma.event_document.findFirst({
+            where: {
+              id: Number(id)
+            },
+            include: {
+              event_runnumber: true,
+            }
+          })
+
+          if(zone_ck && getEventDocument?.event_runnumber?.id && zone_ck != getEventDocument.event_runnumber.zone_ck){
+            await prisma.event_runnumber.update({
+              where: {
+                id: getEventDocument.event_runnumber_id
+              },
+              data: {
+                zone_ck: zone_ck,
+                zone_other: zone_other,
+                zone_text: zone_text
+              }
+            })
+          }
+
           const contractCodeCount = await prisma.event_document.count({
             where: {
-              event_runnumber_id: checkStatusRunId?.id,
+              event_runnumber_id: getEventDocument?.event_runnumber?.id,
+              event_doc_master_id: 1,
               document_code: {
                 not: null
               }
@@ -1377,6 +1436,7 @@ export class EventService {
         create_by: true,
         group: true,
         event_runnumber: true,
+        document_code: true,
         input_delivery_point_at_the_scene: true,
         input_date_time_of_the_incident: true
       }
@@ -1420,11 +1480,16 @@ export class EventService {
         }
       }
     })
+    const fileNameEventNumber = docId?.event_runnumber?.event_nember?.replaceAll('OSG', 'OSG1') || 'offspec_document';
+    const fileName = docId?.document_code ? 
+      `${fileNameEventNumber}-${docId?.document_code?.toString()?.padStart(2, '0')}.pdf` :
+      `${fileNameEventNumber}.pdf`;
 
     try {
       const excelBuffer = await this.doc1PDF(docId?.id, null, null, true)
-    
-    if (event_doc_status_id === 2) {
+
+      if (event_doc_status_id !== 1) {
+      if (event_doc_status_id === 2) {
         const adminAccountId = parseToNumber(process.env.SYSTEM_ACCOUNT_ID) ?? 1
         const tsoGroup = await this.prisma.account.findMany({
           where: {
@@ -1482,7 +1547,7 @@ export class EventService {
           }
         })
         const emailNotificationData = await emailNotificationDAM(this.prisma, 22)
-  
+
         const originalShipperInformsOffspecGasDoc1Part1 = {
           cc: null,
           header: `Shipper ${group?.name || ''} แจ้งเหตุคุณภาพก๊าซนำเข้าไม่อยู่ในข้อกำหนด`,
@@ -1499,17 +1564,18 @@ export class EventService {
             </ul>
           </div>
           `,
-          filename: 'offspec_document.pdf',
+          // filename: 'offspec_document.pdf',
+          filename: fileName,
           contentType: 'application/pdf'
         }
         await sendEmailProviderCustomDocs(originalShipperInformsOffspecGasDoc1Part1)
-    } else {
-      const shipperEmailArr = [docId?.group?.email || null, shipperCreate?.email || null]?.filter((f: any) => f !== null).join(', ')
+      } else {
+        const shipperEmailArr = [docId?.group?.email || null, shipperCreate?.email || null]?.filter((f: any) => f !== null).join(', ')
 
-      const header = event_doc_status_id === 3 ? `TSO ตอบรับการแจ้งเหตุคุณภาพก๊าซนำเข้าไม่อยู่ในข้อกำหนด` : event_doc_status_id === 4 ? `TSO ปฎิเสธการแจ้งเหตุคุณภาพก๊าซนำเข้าไม่อยู่ในข้อกำหนด` : event_doc_status_id === 5 ? `TSO รับทราบการแจ้งเหตุคุณภาพก๊าซนำเข้าไม่อยู่ในข้อกำหนด` : ``
+        const header = event_doc_status_id === 3 ? `TSO ตอบรับการแจ้งเหตุคุณภาพก๊าซนำเข้าไม่อยู่ในข้อกำหนด` : event_doc_status_id === 4 ? `TSO ปฎิเสธการแจ้งเหตุคุณภาพก๊าซนำเข้าไม่อยู่ในข้อกำหนด` : event_doc_status_id === 5 ? `TSO รับทราบการแจ้งเหตุคุณภาพก๊าซนำเข้าไม่อยู่ในข้อกำหนด` : ``
 
-      const subject = event_doc_status_id === 3 ? 24 : event_doc_status_id === 4 ? 25 : event_doc_status_id === 5 ? 23 : 24
-      
+        const subject = event_doc_status_id === 3 ? 24 : event_doc_status_id === 4 ? 25 : event_doc_status_id === 5 ? 23 : 24
+
         const emailNotificationData = await emailNotificationDAM(this.prisma, subject) // emailNotificationData?.subject
         const originalShipperInformsOffspecGasDoc1Part1 = {
           cc: null,
@@ -1534,17 +1600,37 @@ export class EventService {
             </ul>
           </div>
           `,
-          filename: 'offspec_document.pdf',
+          // filename: 'offspec_document.pdf',
+          filename: fileName,
           contentType: 'application/pdf'
         }
         await sendEmailProviderCustomDocs(originalShipperInformsOffspecGasDoc1Part1)
-    }
-  } catch (error) {}
+      }
+      }
+    } catch (error) {}
 
     return findOnce
   }
 
   async doc1History(id: any, userId: any) {
+    const group = await this.prisma.group.findFirst({
+      where: {
+        account_manage: {
+          some: {
+            account_id: Number(userId)
+          }
+        }
+      },
+      select: {
+        user_type: {
+          select: {
+            id: true
+          }
+        }
+      }
+    })
+    const userTypeId = group?.user_type?.id
+
     const resData = await this.prisma.event_document_log_history.findMany({
       where: {
         event_document_id: Number(id)
@@ -1577,6 +1663,10 @@ export class EventService {
         ...nE,
         row: temp ? JSON.parse(temp) : null
       }
+    })
+    ?.filter((item: any) => {
+      if (userTypeId != 1 && userTypeId != 2) return true
+      return item?.row?.document1?.event_doc_status_id != 1
     })
     return nresData
   }
@@ -1614,33 +1704,829 @@ export class EventService {
   }
 
   // done
-  async doc1PDF(id: any, userId: any, res: any, buff?: any) {
+  /**
+   * ประมาณความกว้างตัวอักษรสำหรับจัดบรรทัดลายเซ็นใน PDF
+   * ใช้ heuristic ตามชนิดตัวอักษร (space / สระไทย / ตัวอักษรกว้าง / A-Z / a-z)
+   * @param ch - ตัวอักษร 1 ตัว
+   * @returns ความกว้างโดยประมาณ (หน่วย relative)
+   */
+  signCharWidth(ch: string) {
+    if (ch === ' ') return 3
+    const code = ch.codePointAt(0) || 0
+    // สระ/วรรณยุกต์ไทยที่ซ้อนบนตัวอักษรอื่น ไม่กินความกว้าง
+    if ((code >= 0x0e31 && code <= 0x0e3a) || (code >= 0x0e47 && code <= 0x0e4e)) return 0
+    // ตัวอักษรนอก ASCII (เช่น พยัญชนะไทย) กว้างกว่า
+    if (code > 255) return 6
+    if (ch >= 'A' && ch <= 'Z') return 7.2
+    if (ch >= 'a' && ch <= 'z') return 4.8
+    return 5
+  }
+  
+  /**
+   * จัด layout บรรทัดลายเซ็นใน PDF โดยตัดบรรทัดตาม maxLineWidth
+   * และรวมตัวอักษรที่ underline เหมือนกันเป็น run เดียวกันสำหรับ pdfmake
+   * @param segments - ชิ้นข้อความพร้อม flag underline
+   * @param maxLineWidth - ความกว้างสูงสุดของบรรทัด
+   * @param margin - margin ของบล็อกข้อความ [left, top, right, bottom]
+   * @returns object สำหรับ pdfmake (text + alignment + margin)
+   */
+  layoutSignLine(segments: {text: string; underline?: boolean}[], maxLineWidth: number, margin: number[] = [0, 1, 0, 0]) {
+    // แตก segments เป็นรายตัวอักษร พร้อมคงค่า underline ของแต่ละตัว
+    const chars: {ch: string; underline?: boolean}[] = []
+    for (const segment of segments) {
+      for (const ch of segment.text) chars.push({ch, underline: segment.underline})
+    }
+  
+    const lines: {ch: string; underline?: boolean}[][] = []
+    let line: {ch: string; underline?: boolean}[] = []
+    let used = 0
+    const widthOf = (items: {ch: string}[]) => items.reduce((sum, item) => sum + this.signCharWidth(item.ch), 0)
+    const commit = () => {
+      if (!line.length) return
+      lines.push(line)
+      line = []
+      used = 0
+    }
+  
+    // ตัดบรรทัดเมื่อเกิน maxLineWidth โดยพยายามตัดที่ช่องว่างล่าสุด
+    for (const item of chars) {
+      const width = this.signCharWidth(item.ch)
+      if (line.length && width > 0 && used + width > maxLineWidth) {
+        let breakAt = -1
+        for (let i = line.length - 1; i > 0; i--) {
+          if (line[i].ch === ' ') {
+            breakAt = i
+            break
+          }
+        }
+        if (breakAt > 0) {
+          // ตัดหลังช่องว่าง แล้วย้ายส่วนเกินไปบรรทัดถัดไป
+          const overflow = line.splice(breakAt + 1)
+          commit()
+          line = overflow
+          used = widthOf(line)
+        } else {
+          // ไม่มีจุดตัดที่เหมาะสม → ตัดทันที
+          commit()
+        }
+      }
+      line.push(item)
+      used += width
+    }
+    commit()
+  
+    // รวมตัวอักษรที่ underline เหมือนกันเป็น run เดียว และใส่ \n หน้าบรรทัดใหม่
+    const text: any[] = []
+    lines.forEach((items, lineIndex) => {
+      let run: {text: string; underline?: boolean} | null = null
+      const runs: {text: string; underline?: boolean}[] = []
+      items.forEach((item, index) => {
+        const ch = lineIndex > 0 && index === 0 ? `\n${item.ch}` : item.ch
+        if (!run || run.underline !== item.underline) {
+          run = {text: ch, underline: item.underline}
+          runs.push(run)
+        } else {
+          run.text += item.ch
+        }
+      })
+      for (const item of runs) {
+        text.push(item.underline ? {text: item.text, decoration: 'underline', preserveTrailingSpaces: true} : item.text)
+      }
+    })
+  
+    return {
+      text,
+      alignment: 'center',
+      preserveTrailingSpaces: true,
+      margin
+    }
+  }
+  
+  /**
+   * สร้างบล็อกลายเซ็นใน PDF (ชื่อ, หน่วยงาน, วันที่/เวลา)
+   * ถ้ามี signature image จะแสดงรูป ถ้าไม่มีจะใช้เส้นขีดเขียนชื่อแทน
+   * @param options - label, signature (base64), name, company, role, timeText, dateText, maxLineWidth
+   * @returns array ของ pdfmake content สำหรับบล็อกลายเซ็น
+   */
+  pdfSignBlock(options: {label: string; signature?: string; lineName?: string; name?: string; company?: string; role?: string; timeText?: string; dateText?: string; maxLineWidth?: number}) {
+    const signature = options.signature || ''
+    const name = (options.name || '').trim()
+    const lineName = (options.lineName || '').trim()
+    const company = (options.company || '').trim()
+    const timeText = (options.timeText || '').trim()
+    const [dayText, monthText, yearText] = this.splitSignDate(options.dateText)
+    const maxLineWidth = options.maxLineWidth || 210
+    const blank = (count: number) => ' '.repeat(count)
+    // ช่องว่างขีดเส้นใต้: มีค่าใช้ค่าจริง ไม่มีค่าใช้ช่องว่างตามจำนวนที่กำหนด
+    const field = (value: string, count: number) => ({text: value || blank(count), underline: true})
+  
+    // มีลายเซ็นรูปภาพ → แสดง label + รูป; ไม่มี → แสดง label + ช่องเขียนชื่อ
+    const signLine = signature
+      ? {
+          columns: [
+            {width: '*', text: ''},
+            {width: 'auto', text: options.label, noWrap: true, margin: [0, 16, 6, 0]},
+            {
+              width: 72,
+              stack: [
+                {image: signature, fit: [64, 26], alignment: 'center'},
+                // {canvas: [{type: 'line', x1: 0, y1: 1, x2: 72, y2: 1, lineWidth: 0.7}]}
+              ]
+            },
+            {width: '*', text: ''}
+          ],
+          columnGap: 0
+        }
+      : this.layoutSignLine([{text: `${options.label} `}, field(lineName, maxLineWidth > 140 ? 32 : 28)], maxLineWidth, [0, 0, 0, 0])
+  
+    return [
+      signLine,
+      this.layoutSignLine([{text: '( '}, field(name, 40), {text: ' )'}], maxLineWidth),
+      this.layoutSignLine([{text: 'หน่วยงาน '}, field(company, 12), ...(options.role ? [{text: ` (${options.role})`}] : [])], maxLineWidth),
+      this.layoutSignLine(
+        [
+          {text: 'วันที่/เดือน/ปี: '},
+          field(dayText, 3),
+          {text: ' / '},
+          field(monthText, 3),
+          {text: ' / '},
+          field(yearText, 6),
+          {text: ' เวลา : '},
+          field(timeText, 6),
+          {text: ' น.'}
+        ],
+        maxLineWidth
+      )
+    ]
+  }
+  
+  /**
+   * แยกข้อความวันที่รูปแบบ DD/MM/YYYY เป็น [วัน, เดือน, ปี]
+   * @param dateText - วันที่แบบ string เช่น "01/02/2026"
+   * @returns tuple [day, month, year] หรือ ['','',''] ถ้าไม่มีค่า
+   */
+  splitSignDate(dateText?: string): [string, string, string] {
+    const parts = (dateText || '')
+      .split('/')
+      .map(part => part.trim())
+      .filter(part => part.length > 0)
+    if (!parts.length) return ['', '', '']
+    return [parts[0] || '', parts[1] || '', parts[2] || '']
+  }
+
+  /**
+   * หา document_code ของเอกสาร shipper ที่อ้างอิงจากเอกสารหลัก (ref_document)
+   * เลือกตารางตามประเภทเอกสาร: emer / ofo / event_document ปกติ
+   * @param openDocument - เอกสารหลักที่เปิดอยู่
+   * @param shipperId - id ของ shipper (group)
+   * @param docType - ประเภทเอกสาร (1-8, 39, 309, 41 ฯลฯ)
+   * @returns document_code หรือ null ถ้าไม่พบ
+   */
+  async findShipperPreviewDocumentCode(openDocument: any, shipperId?: any, docType?: any) {
+    const parentId = Number(openDocument?.id)
+    const groupId = Number(shipperId)
+    if (!parentId || !groupId) return null
+
+    const docTypeText = String(docType)
+    // map docType → event_doc_master_id (บางประเภทใช้ id คนละค่ากับ docType)
+    const masterIdByType: Record<string, number> = {
+      '1': 1,
+      '2': 2,
+      '3': 3,
+      '39': 309,
+      '309': 309,
+      '4': 41,
+      '41': 41,
+      '5': 5,
+      '6': 6,
+      '7': 7,
+      '8': 8
+    }
+    const where = {
+      ref_document: parentId,
+      group_id: groupId,
+      ...(masterIdByType[docTypeText] ? {event_doc_master_id: masterIdByType[docTypeText]} : {}),
+      document_code: {
+        not: null
+      }
+    }
+    const query = {
+      where,
+      orderBy: {
+        id: 'desc' as const
+      },
+      select: {
+        document_code: true
+      }
+    }
+    // emer (39/309/4/41/5/6), ofo (7/8), นอกนั้นใช้ event_document ปกติ
+    const shipperDocument = ['39', '309', '4', '41', '5', '6'].includes(docTypeText)
+      ? await this.prisma.event_document_emer.findFirst(query)
+      : ['7', '8'].includes(docTypeText)
+        ? await this.prisma.event_document_ofo.findFirst(query)
+        : await this.prisma.event_document.findFirst(query)
+
+    return shipperDocument?.document_code ?? null
+  }
+
+  /**
+   * ประกอบข้อมูลเอกสารสำหรับ preview PDF จาก payload ของ frontend
+   * รวมการหา document_code, เติม action ของผู้ใช้, กรอง gas_shipper ตาม shipper และผูก nomination point
+   * @param payload - ข้อมูลจาก frontend (data, dataOpenDocument, shipperData, userDT ฯลฯ)
+   * @param shipperId - id ของ shipper ที่ต้องการ preview (optional)
+   * @param docType - ประเภทเอกสาร
+   * @returns object เอกสารในรูปแบบที่ฟังก์ชัน doc*PDF ใช้งานได้
+   */
+  async buildPreviewDocument(payload: any, shipperId?: any, docType?: any) {
+    const item = Array.isArray(payload?.data) ? (payload?.data?.[0]?.item || {}) : Array.isArray(payload?.data?.data) ? (payload?.data?.data?.[0]?.item || {}) : {}
+    const openDocument = payload?.dataOpenDocument || payload?.data?.dataOpenDocument || {}
+    const shipper = (payload?.shipperData || []).find((row: any) => Number(row?.id) === Number(shipperId)) || null
+    const user = payload?.userDT || payload?.data?.userDT || {}
+    const accountManage = (Array.isArray(user.account_manage) && user.account_manage.length > 0) ? user.account_manage[0] : {}
+    // user_type 3/4 = shipper, นอกนั้นถือว่าเป็นฝั่ง TSO/admin
+    const isShipper = accountManage.user_type_id == 3 || accountManage.user_type_id == 4
+    let eventNumber = openDocument?.event_nember || openDocument?.event_runnumber?.event_nember || openDocument?.event_runnumber_ofo?.event_nember || openDocument?.event_runnumber_emer?.event_nember || ''
+    if(!eventNumber){
+      const todayStart = getTodayStartAdd7()
+      const todayEnd = getTodayEndAdd7()
+      switch(docType){
+        case '309':
+        case '39':
+        case '4':
+        case '41':
+        case '5':
+        case '6':{
+          const eventNumberCount = await this.prisma.event_runnumber_emer.count({
+            where: {
+              create_date: {
+                gte: todayStart.toDate(),
+                lte: todayEnd.toDate()
+              }
+            }
+          })
+          eventNumber = `${todayEnd.format('YYYYMMDD')}-EMER-${(eventNumberCount > 0 ? eventNumberCount + 1 : 1).toString().padStart(2, '0')}`
+          break;
+        }
+        case '7':
+        case '8': {
+          const eventNumberCount = await this.prisma.event_runnumber_ofo.count({
+            where: {
+              create_date: {
+                gte: todayStart.toDate(),
+                lte: todayEnd.toDate()
+              }
+            }
+          })
+          eventNumber = `${todayEnd.format('YYYYMMDD')}-OFO-${(eventNumberCount > 0 ? eventNumberCount + 1 : 1).toString().padStart(2, '0')}`
+          break;
+        }
+        default:{
+          if(item?.doc3_input_shipper_doc_number){
+            eventNumber = item.doc3_input_shipper_doc_number
+          }
+          else{
+            const eventNumberCount = await this.prisma.event_runnumber.count({
+              where: {
+                create_date: {
+                  gte: todayStart.toDate(),
+                  lte: todayEnd.toDate()
+                }
+              }
+            })
+            eventNumber = `${todayEnd.format('YYYYMMDD')}-OSG-${(eventNumberCount > 0 ? eventNumberCount + 1 : 1).toString().padStart(2, '0')}`
+          }
+          break;
+        }
+      }
+    }
+    const account = {
+      first_name: user?.first_name || '',
+      last_name: user?.last_name || '',
+      account_manage: user?.account_manage || [],
+      signature_base_64: user?.signature_base_64 || null
+    }
+    // กรองแถว gas ให้เหลือเฉพาะของ shipper ที่เลือก (ถ้าไม่ระบุ shipperId ให้ผ่านทั้งหมด)
+    const belongsToShipper = (row: any) => {
+      if (shipperId == null || shipperId === '') return true
+      return (row?.shipper || []).some((id: any) => Number(id) === Number(shipperId))
+    }
+    // เติม nomination_point จาก master ถ้าแถวยังไม่มีข้อมูลครบ
+    const withNominationPoint = (row: any) => {
+      const areas = [...(payload?.dataNomPointForDoc7 || []), ...(payload?.dataNomPointForDoc6 || [])]
+      const area = areas.find((areaItem: any) => Number(areaItem?.id) === Number(row?.area))
+      const nominationPoint = (area?.nom || []).find((point: any) => Number(point?.id) === Number(row?.nom_point))
+      return {
+        ...row,
+        nomination_point: row?.nomination_point?.nomination_point ? row.nomination_point : nominationPoint ? {...nominationPoint, area: {...area, name: area?.name}} : row?.nomination_point || null
+      }
+    }
+    // แปลงแถว gas ให้มีโครง match ที่ PDF template คาดหวัง
+    const toGasMatch = (row: any) => ({
+      event_document_emer: {group_id: shipper?.id ?? shipperId, group: shipper},
+      event_document_ofo: {group_id: shipper?.id ?? shipperId, group: shipper},
+      event_doc_gas_shipper_41: row,
+      event_doc_gas_shipper_ofo: row,
+      event_doc_gas_shipper: row
+    })
+    // แถวที่ยังไม่มี id คือรายการใหม่สุด แล้วตามด้วย id มากไปน้อย
+    const latestGasFirst = (rows: any[]) =>
+      rows
+        .map((row: any, index: number) => ({row, index}))
+        .sort((a, b) => {
+          const rank = (row: any) => (row?.id == null || row?.id === '' ? Number.POSITIVE_INFINITY : Number(row.id))
+          const diff = rank(b.row) - rank(a.row)
+          return diff !== 0 ? diff : b.index - a.index
+        })
+        .map(({row}) => row);
+    const gasShipper = (item?.gas_shipper || []).filter(belongsToShipper).map(withNominationPoint);
+    const gasShipper41 = (item?.gas_shipper_41 || []).filter(belongsToShipper).map(withNominationPoint);
+    const runnumber = {
+      event_nember: eventNumber,
+      event_doc_ofo_type_id: item?.event_doc_ofo_type_id ?? openDocument?.event_doc_ofo_type_id ?? null,
+      event_doc_ofo_gas_tranmiss_id: item?.event_doc_ofo_gas_tranmiss_id ?? openDocument?.event_doc_ofo_gas_tranmiss_id ?? null,
+      event_doc_ofo_gas_tranmiss_other: item?.event_doc_ofo_gas_tranmiss_other ?? openDocument?.event_doc_ofo_gas_tranmiss_other ?? null,
+      event_doc_emer_type_id: item?.event_doc_emer_type_id ?? openDocument?.event_doc_emer_type_id ?? null,
+      event_doc_emer_gas_tranmiss_id: item?.event_doc_emer_gas_tranmiss_id ?? openDocument?.event_doc_emer_gas_tranmiss_id ?? null,
+      event_doc_emer_gas_tranmiss_other: item?.event_doc_emer_gas_tranmiss_other ?? openDocument?.event_doc_emer_gas_tranmiss_other ?? null,
+      event_document: openDocument?.event_document || [],
+      event_document_emer: openDocument?.event_document_emer || [],
+      event_document_ofo: openDocument?.event_document_ofo || []
+    }
+
+    let documentCode = item?.document_code ?? null;
+    let eventDocumentAction = item?.event_document_action || item?.event_document_emer_action || item?.event_document_ofo_action || [];
+    let createByAccount : any = account;
+    let createDate = new Date();
+    let userTypeId = accountManage.user_type_id
+    // ถ้ายังไม่มี document_code และไม่ใช่เอกสารลูก → หาจากเอกสาร shipper ที่อ้างอิงเอกสารหลัก
+    if (!documentCode && !openDocument?.ref_document && gasShipper41.length == 0) {
+      documentCode = await this.findShipperPreviewDocumentCode(openDocument, shipperId, docType)
+    }
+    // fallback: ใช้ document_code ของเอกสารที่เปิด ถ้าเป็นของ shipper เดียวกันหรือไม่ได้ระบุ shipper
+    if (!documentCode && (!shipperId || Number(openDocument?.group_id) === Number(shipperId) || Number(openDocument?.group?.id) === Number(shipperId))) {
+      documentCode = openDocument?.document_code ?? null
+    }
+
+    // เติมข้อมูลเฉพาะ docType ที่ต้อง preview ลายเซ็น/action ให้ครบก่อน render PDF
+    switch(docType){
+      case '1': {
+        const document = openDocument?.document1 || {}
+        if(!documentCode){
+          documentCode = document.document_code
+        }
+        if(eventDocumentAction.length === 0){
+          eventDocumentAction = document.event_document_action || []
+        }
+        // ฝั่ง TSO/admin: ถ้ายังไม่มี action approve (status 2) ให้ใส่ action ปัจจุบันเข้าไปเพื่อ preview
+        if(!isShipper && !eventDocumentAction.some((f: any) => (f?.user_type_id === 2 || f?.user_type_id === 1) && f?.event_doc_status_id == 2)){
+          eventDocumentAction.push({
+            id: Number.MAX_SAFE_INTEGER,
+            create_by_account: account,
+            create_date: new Date(),
+            user_type_id: accountManage.user_type_id,
+            event_doc_status_id: 2,
+            group: accountManage.group
+          })
+        }
+        // ฝั่ง Shipper: ถ้ายังไม่มี action submit (status 2) ให้ใส่ action ปัจจุบันเข้าไปเพื่อ preview
+        if(isShipper && !eventDocumentAction.some((f: any) => (f?.user_type_id === 3 || f?.user_type_id === 4) && f?.event_doc_status_id == 2)){
+          eventDocumentAction.push({
+            id: Number.MAX_SAFE_INTEGER,
+            create_by_account: account,
+            create_date: new Date(),
+            user_type_id: accountManage.user_type_id,
+            event_doc_status_id: 2,
+            group: accountManage.group
+          })
+        }
+        break;
+      }
+      case '2': {
+        const document = openDocument || {}
+        if(!documentCode){
+          documentCode = document.document_code
+        }
+        if(eventDocumentAction.length === 0){
+          eventDocumentAction = document.event_document_action || []
+        }
+        // ฝั่ง TSO/admin: เติม action approve ถ้ายังไม่มี
+        if(!isShipper && !eventDocumentAction.some((f: any) => (f?.user_type_id === 2 || f?.user_type_id === 1) && f?.event_doc_status_id == 2)){
+          eventDocumentAction.push({
+            id: Number.MAX_SAFE_INTEGER,
+            create_by_account: account,
+            create_date: new Date(),
+            user_type_id: accountManage.user_type_id,
+            event_doc_status_id: 2,
+            group: accountManage.group
+          })
+        }
+        // ฝั่ง shipper: เติม action acknowledge (status 3) ไว้ต้น list ถ้ายังไม่มี
+        else if(isShipper && !eventDocumentAction.some((f: any) => (f?.user_type_id === 3 || f?.user_type_id === 4) && f?.event_doc_status_id != 1 && f?.event_doc_status_id != 2)){
+          eventDocumentAction.splice(0, 0, {
+            id: Number.MAX_SAFE_INTEGER,
+            create_by_account: account,
+            create_date: new Date(),
+            user_type_id: accountManage.user_type_id,
+            event_doc_status_id: 3,
+            group: accountManage.group,
+            group_id: accountManage.group_id
+          })
+        }
+
+        // ใช้ create_by จาก action approve ที่เก่าที่สุด (id น้อยสุด) เป็นผู้สร้างเอกสารตอน preview
+        createByAccount = eventDocumentAction.reduce((oldest: any, action: any) => {
+          if (action?.event_doc_status_id !== 2) return oldest
+          if (!oldest || Number(action?.id ?? 0) < Number(oldest?.id ?? 0)) return action
+          return oldest
+        }, null)?.create_by_account
+        break;
+      }
+      case '3': {
+        // Doc 3 preview: ประกอบ document_code / actions / ข้อมูลลูกของ shipper
+        // และเติม action จำลองตามบทบาท (TSO vs Shipper) เพื่อให้ PDF แสดงสถานะถูกต้อง
+        const document = openDocument || {}
+        if(!documentCode){
+          documentCode = document.document_code
+        }
+        if(eventDocumentAction.length === 0){
+          eventDocumentAction = document.event_document_action || []
+        }
+        // ถ้ายังไม่มีรายการเอกสารใน runnumber ให้ดึงจาก event_runnumber ตามเลขเหตุการณ์
+        if(runnumber.event_document.length == 0){
+          const eventRunnumber = await this.prisma.event_runnumber.findFirst({
+            where: {
+              event_nember: eventNumber
+            },
+            include: {
+              event_document: {
+                include: {
+                  group: true,
+                  event_document_action: {
+                    include: {
+                      group: true,
+                      create_by_account: true
+                    }
+                  }
+                }
+              }
+            }
+          })
+          if(eventRunnumber){
+            runnumber.event_document = eventRunnumber.event_document
+          }
+        }
+
+        // เช็คว่าฝั่ง TSO/admin และ shipper เคย submit แล้วหรือยัง
+        // status 2 = submit/approve, status 5 = acknowledge
+        const isTsoSubmit = eventDocumentAction.some((f:any) => (f?.event_doc_status_id === 2 || f?.event_doc_status_id == 5) && (f?.user_type_id == 1 || f?.user_type_id == 2))
+        const isShipperSubmit = eventDocumentAction.some((f:any) => f?.event_doc_status_id === 2 && (f?.user_type_id == 3 || f?.user_type_id == 4))
+        // กรณี shipper เปิดเอกสารหลัก (ไม่มี ref_document): ดึงข้อมูลจากเอกสารลูกของ shipper
+        // doc_quality '1' = เอกสารรอบแรก, '2' = เอกสารรอบ acknowledge
+        if(isShipper && openDocument && !openDocument.ref_document){
+          const shipperRefDoc1 =  await this.prisma.event_document.findFirst({
+            where: {
+              ref_document: openDocument.id,
+              group_id: Number(shipperId),
+              event_doc_master_id: 3,
+              doc3_input_shipper_doc_quality: '1'
+            }
+          })
+          if(isTsoSubmit && isShipperSubmit){
+            // ทั้งสองฝ่าย submit แล้ว → ใช้ข้อมูลจากเอกสาร quality '2' เป็นหลัก
+            const shipperRefDoc2 =  await this.prisma.event_document.findFirst({
+              where: {
+                ref_document: openDocument.id,
+                group_id: Number(shipperId),
+                event_doc_master_id: 3,
+                doc3_input_shipper_doc_quality: '2'
+              }
+            })
+            if(shipperRefDoc2){
+              item.doc3_input_shipper_doc_quality = '2'
+              if(shipperRefDoc2.doc3_input_shipper_cpn_name){
+                item.doc3_input_shipper_cpn_name = shipperRefDoc2.doc3_input_shipper_cpn_name
+              }
+            }
+            // fallback ชื่อบริษัทจากเอกสาร quality '1' ถ้ายังไม่มี
+            if(!item.doc3_input_shipper_cpn_name && shipperRefDoc1.doc3_input_shipper_cpn_name){
+              item.doc3_input_shipper_cpn_name = shipperRefDoc1.doc3_input_shipper_cpn_name
+            }
+          }
+          else{
+            // ยังไม่ครบทั้งสองฝ่าย → ใช้ quality '1'
+            if(shipperRefDoc1){
+              item.doc3_input_shipper_doc_quality = '1'
+            }
+          }
+        }
+
+
+        if(!isShipper){
+          if(openDocument && !eventDocumentAction.some((f:any) => f?.event_doc_status_id === 2 && (f?.user_type_id == 1 || f?.user_type_id == 2)) && isShipperSubmit){
+            if(item.event_doc_status_id == 5){
+              item.doc3_input_shipper_doc_quality = '1'
+            }
+          }
+
+          // ฝั่ง TSO/admin: ถ้ายังไม่มี action submit (status 2) ให้เติมเพื่อ preview
+          if(!eventDocumentAction.some((f: any) => (f?.user_type_id === 2 || f?.user_type_id === 1) && f?.event_doc_status_id == 2)){
+            eventDocumentAction.push({
+              id: Number.MAX_SAFE_INTEGER,
+              create_by_account: account,
+              create_date: new Date(),
+              user_type_id: accountManage.user_type_id,
+              event_doc_status_id: 2,
+              group: accountManage.group
+            })
+          }
+
+          // shipper submit แล้วแต่ TSO ยังไม่ submit → เติม action acknowledge (status 5) ให้เอกสารหลักใน runnumber
+          if(openDocument && !isTsoSubmit && isShipperSubmit){
+            const mainDoc3Index = runnumber.event_document.findIndex((doc: any) => !doc.ref_document && doc.event_doc_master_id == 3)
+            if(mainDoc3Index != -1 && !runnumber.event_document[mainDoc3Index].event_document_action.some((action: any) => (action?.user_type_id === 2 || action?.user_type_id === 1) && action?.event_doc_status_id == 5)){
+              runnumber.event_document[mainDoc3Index].event_document_action.push({
+                id: Number.MAX_SAFE_INTEGER,
+                create_by_account: account,
+                create_date: new Date(),
+                user_type_id: accountManage.user_type_id,
+                event_doc_status_id: 5,
+                group: accountManage.group
+              })
+            }
+          }
+        }
+        
+        // ฝั่ง shipper: ถ้ายังไม่มี action ที่ไม่ใช่ draft/submit → เติม action ตามสถานะปัจจุบัน
+        // - TSO submit แล้วแต่ shipper ยังไม่ → status 5 (acknowledge)
+        // - ทั้งคู่ยังไม่ครบ → status 2 (submit)
+        // - ไม่มี openDocument → status 3
+        else if(isShipper && !eventDocumentAction.some((f: any) => (f?.user_type_id === 3 || f?.user_type_id === 4) && f?.event_doc_status_id != 1 && f?.event_doc_status_id != 2)){
+          eventDocumentAction.splice(0, 0, {
+            id: Number.MAX_SAFE_INTEGER,
+            create_by_account: account,
+            create_date: new Date(),
+            user_type_id: accountManage.user_type_id,
+            event_doc_status_id: openDocument ? (isTsoSubmit && !isShipperSubmit) ? 5 : !(isTsoSubmit && isShipperSubmit) ? 2 : 5 : 3,
+            group: accountManage.group,
+            group_id: accountManage.group_id
+          })
+        }
+
+        // ใช้ create_by จาก action approve ที่เก่าที่สุด (id น้อยสุด) เป็นผู้สร้างเอกสารตอน preview
+        const firstSubmitAction = eventDocumentAction.reduce((oldest: any, action: any) => {
+          if (action?.event_doc_status_id !== 2) return oldest
+          if (!oldest || Number(action?.id ?? 0) < Number(oldest?.id ?? 0)) return action
+          return oldest
+        }, null)
+        createByAccount = firstSubmitAction?.create_by_account
+
+        if(firstSubmitAction?.create_date){
+          createDate = firstSubmitAction.create_date
+        }
+
+        if(createByAccount?.account_manage?.[0]?.user_type_id){
+          userTypeId = createByAccount?.account_manage?.[0]?.user_type_id
+        }
+        break;
+      }
+      case '39':
+      case '309': {
+        const document = openDocument || {}
+        if(!documentCode){
+          documentCode = document.document_code
+        }
+        if(eventDocumentAction.length === 0){
+          eventDocumentAction = document.event_document_emer_action || []
+        }
+        // ฝั่ง TSO/admin: เติม action approve ถ้ายังไม่มี
+        if(!isShipper && !eventDocumentAction.some((f: any) => (f?.user_type_id === 2 || f?.user_type_id === 1) && f?.event_doc_status_id == 2)){
+          eventDocumentAction.push({
+            id: Number.MAX_SAFE_INTEGER,
+            create_by_account: account,
+            create_date: new Date(),
+            user_type_id: accountManage.user_type_id,
+            event_doc_status_id: 2,
+            group: accountManage.group
+          })
+        }
+        // ฝั่ง shipper: เติม action acknowledge (status 3) ไว้ต้น list ถ้ายังไม่มี
+        else if(isShipper && !eventDocumentAction.some((f: any) => (f?.user_type_id === 3 || f?.user_type_id === 4) && f?.event_doc_status_id == 5)){
+          eventDocumentAction.splice(0, 0, {
+            id: Number.MAX_SAFE_INTEGER,
+            create_by_account: account,
+            create_date: new Date(),
+            user_type_id: accountManage.user_type_id,
+            event_doc_status_id: 5,
+            group: accountManage.group,
+            group_id: accountManage.group_id
+          })
+        }
+
+        // ใช้ create_by จาก action approve ที่เก่าที่สุด (id น้อยสุด) เป็นผู้สร้างเอกสารตอน preview
+        createByAccount = eventDocumentAction.reduce((oldest: any, action: any) => {
+          if (action?.event_doc_status_id !== 2) return oldest
+          if (!oldest || Number(action?.id ?? 0) < Number(oldest?.id ?? 0)) return action
+          return oldest
+        }, null)?.create_by_account
+        break;
+      }
+      case '4':
+      case '41': {
+        const document = openDocument || {}
+        if(!documentCode){
+          documentCode = document.document_code
+        }
+        if(eventDocumentAction.length === 0){
+          if(document.ref_document && (!document.event_document_emer_action || document.event_document_emer_action.length === 0)){
+            const eventDocumentEmer = await this.prisma.event_document_emer.findFirst({
+              where: {
+                ref_document: document.ref_document,
+                group_id: Number(shipperId),
+                event_doc_master_id: 41,
+              },
+              orderBy: {
+                id: 'desc' as const
+              },
+              include: {
+                event_document_emer_action: {
+                  include: {
+                    create_by_account: true
+                  }
+                }
+              }
+            })
+            eventDocumentAction = eventDocumentEmer?.event_document_emer_action || []
+          }
+          else{
+            eventDocumentAction = document.event_document_emer_action || []
+          }
+        }
+        // ฝั่ง TSO/admin: เติม action approve ถ้ายังไม่มี
+        if(!isShipper && !eventDocumentAction.some((f: any) => (f?.user_type_id === 2 || f?.user_type_id === 1) && f?.event_doc_status_id == 2)){
+          eventDocumentAction.push({
+            id: Number.MAX_SAFE_INTEGER,
+            create_by_account: account,
+            create_date: new Date(),
+            user_type_id: accountManage.user_type_id,
+            event_doc_status_id: 2,
+            group: accountManage.group
+          })
+        }
+        // ฝั่ง shipper: เติม action acknowledge (status 3) ไว้ต้น list ถ้ายังไม่มี
+        else if(isShipper && !eventDocumentAction.some((f: any) => (f?.user_type_id === 3 || f?.user_type_id === 4) && f?.event_doc_status_id == 5)){
+          eventDocumentAction.splice(0, 0, {
+            id: Number.MAX_SAFE_INTEGER,
+            create_by_account: account,
+            create_date: new Date(),
+            user_type_id: accountManage.user_type_id,
+            event_doc_status_id: 5,
+            group: accountManage.group,
+            group_id: accountManage.group_id
+          })
+        }
+
+        if(document.ref_document && !eventDocumentAction.some((f: any) => (f?.user_type_id === 2 || f?.user_type_id === 1) && f?.event_doc_status_id == 2)){
+          const eventRefDocumentEmer = await this.prisma.event_document_emer.findFirst({
+            where: {
+              id: document.ref_document
+            },
+            orderBy: {
+              id: 'desc' as const
+            },
+            include: {
+              event_document_emer_action: {
+                where: {
+                  user_type_id: {
+                    in: [2, 1]
+                  },
+                  event_doc_status_id: 2
+                },
+                include: {
+                  create_by_account: true
+                }
+              },
+            }
+          })
+          eventDocumentAction.push(...(eventRefDocumentEmer?.event_document_emer_action || []))
+        }
+
+        // ใช้ create_by จาก action approve ที่เก่าที่สุด (id น้อยสุด) เป็นผู้สร้างเอกสารตอน preview
+        const firstSubmitAction = eventDocumentAction.reduce((oldest: any, action: any) => {
+          if (action?.event_doc_status_id !== 2) return oldest
+          if (!oldest || Number(action?.id ?? 0) < Number(oldest?.id ?? 0)) return action
+          return oldest
+        }, null)
+        if(firstSubmitAction){
+          createByAccount = firstSubmitAction.create_by_account
+          createDate = firstSubmitAction.create_date
+        }
+        break;
+      }
+      case '5':
+        break;
+      case '6':
+        break;
+      case '7':
+        break;
+      case '8':
+        break;
+      default:
+        break;
+    }
+
+    // ประกอบ object ให้มี shape เดียวกับเอกสารจริงที่ doc*PDF อ่าน
+    return {
+      ...item,
+      id: item?.id ?? item?.document_id ?? null,
+      ref_document: item?.ref_document ?? null,
+      event_date: item?.event_date || new Date(),
+      create_date: createDate,
+      document_code: documentCode,
+      event_doc_status_id: item?.event_doc_status_id ?? null,
+      event_doc_status: {id: item?.event_doc_status_id ?? null},
+      group_id: shipper?.id ?? openDocument?.group?.id ?? null,
+      group: shipper || openDocument?.group || null,
+      create_by_account: createByAccount,
+      user_type_id: userTypeId,
+      event_document_action: eventDocumentAction,
+      event_document_emer_action: eventDocumentAction,
+      event_document_ofo_action: eventDocumentAction,
+      event_runnumber: runnumber,
+      event_runnumber_emer: runnumber,
+      event_runnumber_ofo: runnumber,
+      event_doc_gas_shipper_match_41: latestGasFirst(gasShipper41).map(toGasMatch),
+      event_doc_gas_shipper_ofo_match: gasShipper.map(toGasMatch),
+      event_doc_gas_shipper: gasShipper,
+      event_doc_gas_shipper_41: gasShipper41
+    }
+  }
+
+  /**
+   * สร้าง PDF preview ของเอกสาร event ตามประเภทเอกสาร
+   * ประกอบ previewDocument แล้วเรียกฟังก์ชัน doc*PDF ที่ตรงกับ docType
+   * @param docType - ประเภทเอกสาร (1-8, 39, 309, 41 ฯลฯ)
+   * @param payload - ข้อมูลจาก frontend สำหรับประกอบเอกสาร
+   * @param userId - id ผู้ใช้งานที่ preview
+   * @param shipperId - id shipper ที่ต้องการ preview (optional)
+   * @returns Buffer ของ PDF
+   */
+  async previewEventPdf(docType: any, payload: any, userId: any, shipperId?: any) {
+    const previewDocument = await this.buildPreviewDocument(payload, shipperId, docType)
+    // map docType → ฟังก์ชันสร้าง PDF ที่เกี่ยวข้อง
+    const previewByType: Record<string, () => Promise<Buffer>> = {
+      '1': () => this.doc1PDF(null, userId, null, true, previewDocument),
+      '2': () => this.doc2PDF(null, userId, null, shipperId, true, previewDocument),
+      '3': () => this.doc3PDF(null, userId, null, shipperId, true, previewDocument),
+      '39': () => this.doc39PDF(null, userId, null, shipperId, true, previewDocument),
+      '309': () => this.doc39PDF(null, userId, null, shipperId, true, previewDocument),
+      '4': () => this.doc41PDF(null, userId, null, shipperId, true, false, previewDocument),
+      '41': () => this.doc41PDF(null, userId, null, shipperId, true, false, previewDocument),
+      '5': () => this.doc5PDF(null, userId, null, shipperId, true, previewDocument),
+      '6': () => this.doc6PDF(null, userId, null, shipperId, true, previewDocument),
+      '7': () => this.doc7PDF(null, userId, null, shipperId, true, previewDocument),
+      '8': () => this.doc8PDF(null, userId, null, shipperId, true, previewDocument)
+    }
+    const renderPreview = previewByType[String(docType)]
+    if (!renderPreview) {
+      throw new HttpException(
+        {
+          status: HttpStatus.BAD_REQUEST,
+          error: 'Document type is not supported'
+        },
+        HttpStatus.BAD_REQUEST
+      )
+    }
+    return renderPreview()
+  }
+
+  async doc1PDF(id: any, userId: any, res: any, buff?: any, previewDocument?: any) {
     const logoImage = `data:image/png;base64,${logoPtt}`
     const logoUsed = `data:image/png;base64,${used}`
     const logoNotUsed = `data:image/png;base64,${notUsed}`
-    const rdoc1Find = await this.doc1Find(id, userId)
+    const rdoc1Find = previewDocument ?? (await this.doc1Find(id, userId))
 
-    const document_code = rdoc1Find?.document_code
+    const document_code = rdoc1Find?.document_code?.toString()?.padStart(2, '0')
     const event_document_action = rdoc1Find?.event_document_action || []
-    const lastAction = event_document_action[event_document_action.length - 1]
-    const fromFullname =
-      lastAction?.create_by_account?.first_name && lastAction?.create_by_account?.last_name
-        ? `${lastAction.create_by_account.first_name} ${lastAction.create_by_account.last_name}`
-        : ''
+    const lastAction = event_document_action.reduce((oldest: any, action: any) => {
+      if (action?.event_doc_status_id !== 2) return oldest
+      if (!oldest || Number(action?.id ?? 0) < Number(oldest?.id ?? 0)) return action
+      return oldest
+    }, null)
+    const fromFullname = lastAction?.create_by_account?.first_name && lastAction?.create_by_account?.last_name ? `${lastAction.create_by_account.first_name} ${lastAction.create_by_account.last_name}` : ''
     const userType_ = lastAction?.group?.user_type_id
     // const fromCompany = (lastAction?.group?.company_name && lastAction?.group?.company_name) || '………………………………………………………………'
-    const fromCompany = (lastAction?.group?.name && lastAction.group.name + (userType_ === 3 ? ' Shipper' : "")) || '………………………………………………………………'
+    const fromCompany = (lastAction?.group?.name && lastAction.group.name + (userType_ === 3 ? ' Shipper' : '')) || ''
     const fromDate = dayjs(lastAction?.create_date).locale('th')
     const fromSignature = lastAction?.create_by_account?.signature_base_64 || '' //
 
-    const toAction = event_document_action.find((f: any) => (f?.user_type_id === 2 || f?.user_type_id === 1))
+    const toAction = event_document_action.find((f: any) => f?.user_type_id === 2 || f?.user_type_id === 1)
     const toFullname = toAction?.create_by_account?.first_name && toAction?.create_by_account?.last_name ? `${toAction?.create_by_account?.first_name} ${toAction?.create_by_account?.last_name}` : ''
     // const toCompany = 'บริษัท ปตท.จำกัด (มหาชน)'
-    const toCompany = 'PTT TSO'
+    const toCompany = toAction ? 'PTT TSO' : ''
     const toSignature = toAction?.create_by_account?.signature_base_64 || '' //
 
-    const toDate = dayjs(toAction?.create_date).locale('th')
-    const event_nember = rdoc1Find?.event_runnumber?.event_nember
+    const toDate = toAction ? dayjs(toAction?.create_date).locale('th') : null
+    const event_nember = rdoc1Find?.event_runnumber?.event_nember?.replaceAll('OSG', 'OSG1')
     const event_doc_status = rdoc1Find?.event_doc_status?.id // 3 accept, 4 reject, 5 Acknowledge
     const event_runnumber = dayjs(rdoc1Find?.event_date).locale('th')
     const input_delivery_point_at_the_scene = rdoc1Find?.input_delivery_point_at_the_scene
@@ -1653,7 +2539,7 @@ export class EventService {
 
     const longdo_dict = rdoc1Find?.longdo_dict || '' //สำเนา
 
-    const nameGroupDoc = event_document_action && event_document_action[event_document_action.length - 1]?.group?.name || ""
+    const nameGroupDoc = 'TSO';//(event_document_action && event_document_action[event_document_action.length - 1]?.group?.name) || ''
     // จุดส่งเข้าที่เกิดเหตุ | input_delivery_point_at_the_scene
     // วัน/เวลาที่เกิดเหตุ | input_date_time_of_the_incident
     // ประเภทและค่าของคุณภาพก๊าซไม่อยู่ในข้อกำหนดคุณภาพก๊าซ | input_gas_quality_is_not_in_the_gas_quality_requirements
@@ -1684,12 +2570,12 @@ export class EventService {
               width: 'auto',
               stack: [
                 {
-                  text: `เลขที่เอกสาร: …………${event_nember}/${document_code || ''}-${nameGroupDoc}…………`,
+                  text: `เลขที่เอกสาร: …………${event_nember}-${document_code ? `${document_code}-${nameGroupDoc}` : 'Auto Gen'}…………`,
                   fontSize: 12,
                   alignment: 'right'
                 },
                 {
-                  text: `วันเดือนปีเอกสาร: ……${event_runnumber.format('DD')}…/……${event_runnumber.format('MMM')}…/…${event_runnumber.format('BBBB')}…………`,
+                  text: `วันเดือนปีเอกสาร: ……${event_runnumber.format('DD')}…/…${event_runnumber.format('MMM')}…/…${event_runnumber.format('BBBB')}…………`,
                   fontSize: 12,
                   alignment: 'right'
                 }
@@ -1862,7 +2748,7 @@ export class EventService {
                 {
                   stack: [
                     {
-                      text: 'ส่วนของผู้ใช้บริการ',
+                      text: 'ส่วนของผู้ให้บริการ',
                       bold: true,
                       decoration: 'underline',
                       margin: [0, 0, 0, 5]
@@ -1936,7 +2822,7 @@ export class EventService {
                       text: [
                         'หมายเหตุ : ',
                         {
-                          text: input_note ? input_note : '____________',
+                          text: input_note ? input_note : '',
                           decoration: input_note && 'underline'
                         }
                       ],
@@ -1974,109 +2860,27 @@ export class EventService {
             body: [
               [
                 {
-                  stack: [
-                    // https://app.clickup.com/t/86eum0nv1
-                    fromSignature
-                      ? {
-                          columns: [
-                            {
-                              text: 'แจ้งโดย',
-                              width: 'auto',
-                              alignment: 'right'
-                            },
-                            {
-                              image: fromSignature, // base64 หรือ path
-                              // width: 40,
-                              fit: [40, 40],
-                              margin: [0, 0, 0, 0],
-                              alignment: 'left'
-                            }
-                            // { text: '', width: 'auto', alignment: 'left' },
-                          ],
-                          columnGap: 15, // ระยะห่างระหว่างวงเล็บกับภาพ
-                          margin: [0, 2, 0, 5] // ปรับระยะรอบภาพ
-                        }
-                      : {
-                          text: `แจ้งโดย `
-                        },
-                    {
-                      text: fromFullname ? `( ${fromFullname} )` : `(                                   )`
-                    },
-
-                    // { text: `แจ้งโดย ${fromFullname}` },
-                    // fromSignature
-                    //   ? {
-                    //       columns: [
-                    //         { text: '(', width: 'auto', alignment: 'right' },
-                    //         {
-                    //           image: fromSignature, // base64 หรือ path
-                    //           width: 50,
-                    //           alignment: 'center',
-                    //         },
-                    //         { text: ')', width: 'auto', alignment: 'left' },
-                    //       ],
-                    //       columnGap: 15, // ระยะห่างระหว่างวงเล็บกับภาพ
-                    //       margin: [0, 2, 0, 5], // ปรับระยะรอบภาพ
-                    //     }
-                    //   : { text: `(                                   )` },
-                    {
-                      text: `หน่วยงาน ${fromCompany} (ผู้ใช้บริการ)`
-                    },
-                    {
-                      text: `เวลา : ${fromDate.format('HH:mm')} น. วันที่/เดือน/ปี: ${fromDate.format('DD')} / ${fromDate.format('MM')} / ${fromDate.format('BB')}`
-                    }
-                  ],
+                  stack: this.pdfSignBlock({
+                    label: 'แจ้งโดย',
+                    signature: fromSignature,
+                    name: fromFullname,
+                    company: fromCompany,
+                    role: 'ผู้ใช้บริการ',
+                    timeText: fromDate.format('HH:mm'),
+                    dateText: `${fromDate.format('DD')} / ${fromDate.format('MM')} / ${fromDate.format('BBBB')}`
+                  }),
                   margin: [5, 5, 5, 5]
                 },
                 {
-                  stack: [
-                    // { text: `รับทราบโดย${toFullname}` },
-                    // toSignature
-                    //   ? {
-                    //       columns: [
-                    //         { text: '(', width: 'auto', alignment: 'right' },
-                    //         {
-                    //           image: toSignature, // base64 หรือ path
-                    //           width: 50,
-                    //           alignment: 'center',
-                    //         },
-                    //         { text: ')', width: 'auto', alignment: 'left' },
-                    //       ],
-                    //       columnGap: 5, // ระยะห่างระหว่างวงเล็บกับภาพ
-                    //       margin: [0, 2, 0, 5], // ปรับระยะรอบภาพ
-                    //     }
-                    //   : { text: `(                                   )` },
-                    toSignature
-                      ? {
-                          columns: [
-                            {
-                              text: 'รับทราบโดย',
-                              width: 'auto',
-                              alignment: 'right'
-                            },
-                            {
-                              image: toSignature, // base64 หรือ path
-                              fit: [40, 40],
-                              margin: [0, 0, 0, 0],
-                              alignment: 'left'
-                            }
-                          ],
-                          columnGap: 15, // ระยะห่างระหว่างวงเล็บกับภาพ
-                          margin: [0, 2, 0, 5] // ปรับระยะรอบภาพ
-                        }
-                      : {
-                          text: `รับทราบโดย`
-                        },
-                    {
-                      text: toFullname ? `( ${toFullname} )` : `(                                   )`
-                    },
-                    {
-                      text: `หน่วยงาน ${rdoc1Find?.event_doc_status?.id === 2 ? ' ' : toCompany} (ผู้ให้บริการ)`
-                    },
-                    {
-                      text: `เวลา : ${rdoc1Find?.event_doc_status?.id === 2 ? ' ' : toDate.format('HH:mm')} น. วันที่/เดือน/ปี: ${rdoc1Find?.event_doc_status?.id === 2 ? ' ' : toDate.format('DD')} / ${rdoc1Find?.event_doc_status?.id === 2 ? ' ' : toDate.format('MM')} / ${rdoc1Find?.event_doc_status?.id === 2 ? ' ' : toDate.format('BB')}`
-                    }
-                  ],
+                  stack: this.pdfSignBlock({
+                    label: 'รับทราบโดย',
+                    signature: toSignature,
+                    name: toFullname,
+                    company: rdoc1Find?.event_doc_status?.id === 2 ? '' : toCompany,
+                    role: 'ผู้ให้บริการ',
+                    timeText: toDate && rdoc1Find?.event_doc_status?.id !== 2 ? toDate.format('HH:mm') : ' ',
+                    dateText: toDate && rdoc1Find?.event_doc_status?.id !== 2 ? `${toDate.format('DD')} / ${toDate.format('MM')} / ${toDate.format('BBBB')}` : ' '
+                  }),
                   margin: [5, 5, 5, 5]
                 }
               ]
@@ -2114,10 +2918,14 @@ export class EventService {
         })
       })
     } else {
+      const fileNameEventNumber = event_nember || 'offspec_document';
+      const fileName = document_code ? 
+        `${fileNameEventNumber}-${document_code}-TSO.pdf` :
+        `${fileNameEventNumber}.pdf`;
       const pdfDocGenerator = pdfMake.createPdf(docDefinition)
       pdfDocGenerator.getBuffer((buffer) => {
         res.setHeader('Content-Type', 'application/pdf')
-        res.setHeader('Content-Disposition', `attachment; filename=offspec_${id}.pdf`)
+        res.setHeader('Content-Disposition', `attachment; filename=${fileName}`)
         res.end(buffer)
       })
     }
@@ -2207,6 +3015,10 @@ export class EventService {
         // shipper new & email shipper group new
         const sendEmail = await mailShipperFn(emailUse?.shipper, payload?.document2[i], gSHIPPER, 107) // menus_id event 105 | (doc 1 2 3) Off-spec Gas 107 | (doc 3.9 4 5 6) Emergency/Difficult Day 106 | (doc 7 8) OFO 1013
 
+        const fileNameEventNumber = payload?.document2[i]?.event_runnumber?.event_nember?.replaceAll('OSG', 'OSG2') || 'offspec_document'
+        const fileName = payload?.document2[i]?.document_code ? 
+          `${fileNameEventNumber}-${payload?.document2[i]?.document_code?.toString()?.padStart(2, '0') || ''}-${payload?.document2[i]?.group?.name || ''}.pdf` :
+          `${fileNameEventNumber}.pdf`;
         try {
           const templateDoc2Create = {
             cc: emailUse?.ccEmail, // cc ใหม่
@@ -2224,14 +3036,15 @@ export class EventService {
               </ul>
             </div>
             `,
-            filename: 'offspec_document.pdf',
+            // filename: 'offspec_document.pdf',
+            filename: fileName,
             contentType: 'application/pdf'
           }
           await sendEmailProviderCustomDocs(templateDoc2Create)
         } catch (error) {}
       }
       // email tso group new
-      if (gTSO.length > 0 && (actionUserTypeId != 1 && actionUserTypeId != 2)) {
+      if (gTSO.length > 0 && actionUserTypeId != 1 && actionUserTypeId != 2) {
         const excelBuffer = await this.doc2PDF(payload?.document2TSOID, userId, null, null, true)
         const sendEmail = mailTSOFn(gTSO)
         try {
@@ -2267,6 +3080,10 @@ export class EventService {
 
           for (let i = 0; i < payload?.document3?.length; i++) {
             const excelBuffer = await this.doc3PDF(payload?.document3[i]?.id, null, null, payload?.document3[i]?.group_id, true)
+            const fileNameEventNumber = payload?.document3[i]?.event_runnumber?.event_nember?.replaceAll('OSG', 'OSG3') || 'offspec_document';
+            const fileName = payload?.document3[i]?.document_code ? 
+              `${fileNameEventNumber}-${payload?.document3[i]?.document_code?.toString()?.padStart(2, '0') || ''}-${payload?.document3[i]?.group?.name || ''}.pdf` :
+              `${fileNameEventNumber}.pdf`;
             try {
               const templateDocCreate = {
                 cc: [],
@@ -2283,7 +3100,8 @@ export class EventService {
                   </ul>
                 </div>
                 `,
-                filename: 'offspec_document.pdf',
+                // filename: 'offspec_document.pdf',
+                filename: fileName,
                 contentType: 'application/pdf'
               }
               await sendEmailProviderCustomDocs(templateDocCreate)
@@ -2297,7 +3115,11 @@ export class EventService {
         for (let i = 0; i < payload?.document3?.length; i++) {
           const excelBuffer = await this.doc3PDF(payload?.document3[i]?.id, null, null, payload?.document3[i]?.group_id, true)
           const sendEmail = await mailShipperFn(emailUse?.shipper, payload?.document3[i], gSHIPPER, 107) // menus_id event 105 | (doc 1 2 3) Off-spec Gas 107 | (doc 3.9 4 5 6) Emergency/Difficult Day 106 | (doc 7 8) OFO 1013
-          const emailNotificationData = payload?.document2.some((f: any) => f?.group_id === payload?.document3[i]?.group_id) ? emailOriginalNotificationData : emailSelectedNotificationData;
+          const emailNotificationData = payload?.document2.some((f: any) => f?.group_id === payload?.document3[i]?.group_id) ? emailOriginalNotificationData : emailSelectedNotificationData
+          const fileNameEventNumber = payload?.document3[i]?.event_runnumber?.event_nember?.replaceAll('OSG', 'OSG3') || 'offspec_document';
+          const fileName = payload?.document3[i]?.document_code ? 
+            `${fileNameEventNumber}-${payload?.document3[i]?.document_code?.toString()?.padStart(2, '0') || ''}-${payload?.document3[i]?.group?.name || ''}.pdf` :
+            `${fileNameEventNumber}.pdf`;
           try {
             const templateDocCreate = {
               cc: emailUse?.ccEmail,
@@ -2314,17 +3136,22 @@ export class EventService {
                 </ul>
               </div>
               `,
-              filename: 'offspec_document.pdf',
+              // filename: 'offspec_document.pdf',
+              filename: fileName,
               contentType: 'application/pdf'
             }
             await sendEmailProviderCustomDocs(templateDocCreate)
           } catch (error) {}
         }
-        if((!payload?.document3 || payload?.document3?.length === 0) && reqPayload?.event_doc_status_id == 5 && (actionUserTypeId === 1 || actionUserTypeId === 2)){
+        if ((!payload?.document3 || payload?.document3?.length === 0) && reqPayload?.event_doc_status_id == 5 && (actionUserTypeId === 1 || actionUserTypeId === 2)) {
           const document3 = payload?.event_document?.find((f: any) => f?.event_doc_status_id === 5 && f?.event_doc_master_id === 3)
           const excelBuffer = await this.doc3PDF(document3?.id, null, null, document3?.group_id, true)
           const sendEmail = await mailShipperFn(emailUse?.shipper, document3, gSHIPPER, 107) // menus_id event 105 | (doc 1 2 3) Off-spec Gas 107 | (doc 3.9 4 5 6) Emergency/Difficult Day 106 | (doc 7 8) OFO 1013
           const emailNotificationShipperThatTsoAcknowledge = await emailNotificationDAM(this.prisma, 45)
+          const fileNameEventNumber = document3?.event_runnumber?.event_nember?.replaceAll('OSG', 'OSG3') || 'offspec_document';
+          const fileName = document3?.document_code ? 
+            `${fileNameEventNumber}-${document3?.document_code?.toString()?.padStart(2, '0') || ''}-${document3?.group?.name || ''}.pdf` :
+            `${fileNameEventNumber}.pdf`;
           try {
             const templateDocCreate = {
               cc: emailUse?.ccEmail,
@@ -2341,14 +3168,15 @@ export class EventService {
                 </ul>
               </div>
               `,
-              filename: 'offspec_document.pdf',
+              // filename: 'offspec_document.pdf',
+              filename: fileName,
               contentType: 'application/pdf'
             }
             await sendEmailProviderCustomDocs(templateDocCreate)
           } catch (error) {}
         }
         // // email tso group new
-        if (gTSO.length > 0 && (actionUserTypeId != 1 && actionUserTypeId != 2)) {
+        if (gTSO.length > 0 && actionUserTypeId != 1 && actionUserTypeId != 2) {
           const excelBuffer = await this.doc3PDF(payload?.document3TSOID, userId, null, null, true)
           const sendEmail = mailTSOFn(gTSO)
           const emailNotificationData = await emailNotificationDAM(this.prisma, 29)
@@ -2384,6 +3212,10 @@ export class EventService {
       for (let i = 0; i < payload?.document39?.length; i++) {
         const excelBuffer = await this.doc39PDF(payload?.document39[i]?.id, null, null, payload?.document39[i]?.group_id, true)
         const sendEmail = await mailShipperFn(emailUse?.shipper, payload?.document39[i], gSHIPPER, 106) // menus_id event 105 | (doc 1 2 3) Off-spec Gas 107 | (doc 3.9 4 5 6) Emergency/Difficult Day 106 | (doc 7 8) OFO 1013
+        const fileNameEventNumber = payload?.document39[i]?.event_runnumber?.event_nember?.replaceAll('EMER', 'EMER1') || 'emergency_difficult_document';
+        const fileName = payload?.document39[i]?.document_code ? 
+          `${fileNameEventNumber}-${payload?.document39[i]?.document_code?.toString()?.padStart(2, '0') || ''}-${payload?.document39[i]?.group?.name || ''}.pdf` :
+          `${fileNameEventNumber}.pdf`;
 
         try {
           const templateDocCreate = {
@@ -2403,7 +3235,8 @@ export class EventService {
               </ul>
             </div>
             `,
-            filename: 'emergency_difficult_document.pdf',
+            // filename: 'emergency_difficult_document.pdf',
+            filename: fileName,
             // filename: 'documents.zip',
             contentType: 'application/pdf'
             // contentType: 'application/zip',
@@ -2450,8 +3283,12 @@ export class EventService {
         }, -Infinity) || null
       for (let i = 0; i < payload?.document41?.length; i++) {
         if (payload?.document41[i]?.seq === maxGroupId) {
-          const excelBuffer = await this.doc41PDF(payload?.document41[i]?.id, null, null, payload?.document41[i]?.group_id, true)
+          const excelBuffer = await this.doc41PDF(payload?.document41[i]?.id, null, null, payload?.document41[i]?.group_id, true, false)
           const sendEmail = await mailShipperFn(emailUse?.shipper, payload?.document41[i], gSHIPPER, 106) // menus_id event 105 | (doc 1 2 3) Off-spec Gas 107 | (doc 3.9 4 5 6) Emergency/Difficult Day 106 | (doc 7 8) OFO 1013
+          const fileNameEventNumber = payload?.document41[i]?.event_runnumber?.event_nember?.replaceAll('EMER', 'EMER2') || 'emergency_difficult_document';
+          const fileName = payload?.document41[i]?.document_code ? 
+            `${fileNameEventNumber}-${payload?.document41[i]?.document_code?.toString()?.padStart(2, '0') || ''}-${payload?.document41[i]?.group?.name || ''}.pdf` :
+            `${fileNameEventNumber}.pdf`;
 
           try {
             const templateDocCreate = {
@@ -2472,7 +3309,8 @@ export class EventService {
                 </ul>
               </div>
               `,
-              filename: 'emergency_difficult_document.pdf',
+              // filename: 'emergency_difficult_document.pdf',
+              filename: fileName,
               // filename: 'documents.zip',
               contentType: 'application/pdf'
               // contentType: 'application/zip',
@@ -2516,6 +3354,10 @@ export class EventService {
       for (let i = 0; i < payload?.document5?.length; i++) {
         const excelBuffer = await this.doc5PDF(payload?.document5[i]?.id, null, null, payload?.document5[i]?.group_id, true)
         const sendEmail = await mailShipperFn(emailUse?.shipper, payload?.document5[i], gSHIPPER, 106) // menus_id event 105 | (doc 1 2 3) Off-spec Gas 107 | (doc 3.9 4 5 6) Emergency/Difficult Day 106 | (doc 7 8) OFO 1013
+        const fileNameEventNumber = payload?.document5[i]?.event_runnumber?.event_nember?.replaceAll('EMER', 'EMER3') || 'emergency_difficult_document';
+        const fileName = payload?.document5[i]?.document_code ? 
+          `${fileNameEventNumber}-${payload?.document5[i]?.document_code?.toString()?.padStart(2, '0') || ''}-${payload?.document5[i]?.group?.name || ''}.pdf` :
+          `${fileNameEventNumber}.pdf`;
         try {
           const templateDocCreate = {
             cc: emailUse?.ccEmail,
@@ -2534,7 +3376,8 @@ export class EventService {
               </ul>
             </div>
             `,
-            filename: 'emergency_difficult_document.pdf',
+            // filename: 'emergency_difficult_document.pdf',
+            filename: fileName,
             // filename: 'documents.zip',
             contentType: 'application/pdf'
             // contentType: 'application/zip',
@@ -2581,6 +3424,10 @@ export class EventService {
       for (let i = 0; i < payload?.document6?.length; i++) {
         const excelBuffer = await this.doc6PDF(payload?.document6[i]?.id, null, null, payload?.document6[i]?.group_id, true)
         const sendEmail = await mailShipperFn(emailUse?.shipper, payload?.document6[i], gSHIPPER, 106) // menus_id event 105 | (doc 1 2 3) Off-spec Gas 107 | (doc 3.9 4 5 6) Emergency/Difficult Day 106 | (doc 7 8) OFO 1013
+        const fileNameEventNumber = payload?.document6[i]?.event_runnumber?.event_nember?.replaceAll('EMER', 'EMER4') || 'emergency_difficult_document';
+        const fileName = payload?.document6[i]?.document_code ? 
+          `${fileNameEventNumber}-${payload?.document6[i]?.document_code?.toString()?.padStart(2, '0') || ''}-${payload?.document6[i]?.group?.name || ''}.pdf` :
+          `${fileNameEventNumber}.pdf`;
         try {
           // payload?.document6[i]?.event_doc_gas_shipper_match[]?.nom_point
           // payload?.document6[i]?.event_doc_gas_shipper_match[]?.ir === 1 ? "เพิ่ม" : "ลด"
@@ -2610,7 +3457,8 @@ export class EventService {
               </ul>
             </div>
             `,
-            filename: 'emergency_difficult_document.pdf',
+            // filename: 'emergency_difficult_document.pdf',
+            filename: fileName,
             // filename: 'documents.zip',
             contentType: 'application/pdf'
             // contentType: 'application/zip',
@@ -2660,9 +3508,13 @@ export class EventService {
         if (payload?.document7[i]?.seq === maxGroupId) {
           const excelBuffer = await this.doc7PDF(payload?.document7[i]?.id, null, null, payload?.document7[i]?.group_id, true)
           const sendEmail = await mailShipperFn(emailUse?.shipper, payload?.document7[i], gSHIPPER, 1013) // menus_id event 105 | (doc 1 2 3) Off-spec Gas 107 | (doc 3.9 4 5 6) Emergency/Difficult Day 106 | (doc 7 8) OFO 1013
+          const fileNameEventNumber = payload?.document7[i]?.event_runnumber?.event_nember?.replaceAll('OFO', 'OFO1')?.replaceAll('IF', 'IF1') || 'ofo_document';
+          const fileName = payload?.document7[i]?.document_code ? 
+            `${fileNameEventNumber}-${payload?.document7[i]?.document_code?.toString()?.padStart(2, '0') || ''}-${payload?.document7[i]?.group?.name || ''}.pdf` :
+            `${fileNameEventNumber}.pdf`;
 
           try {
-            if(payload){
+            if (payload) {
               const templateDocCreate = {
                 cc: emailUse?.ccEmail,
                 header: header,
@@ -2675,13 +3527,14 @@ export class EventService {
                     <ul>
                       <li>Event Code: ${payload?.event_nember || ''}</li>
                       <li>Gas Day :  ${payload?.document7[i]?.doc_7_input_date_time_of_the_incident || ''}</li>
-                      <li>ระบบส่งก๊าซ :  ${(payload?.event_doc_ofo_gas_tranmiss_id === 5 || payload?.event_doc_ofo_gas_tranmiss === 5) ? payload?.event_doc_ofo_gas_tranmiss_other : payload?.event_doc_ofo_gas_tranmiss?.name || ''}</li>
+                      <li>ระบบส่งก๊าซ :  ${payload?.event_doc_ofo_gas_tranmiss_id === 5 || payload?.event_doc_ofo_gas_tranmiss === 5 ? payload?.event_doc_ofo_gas_tranmiss_other : payload?.event_doc_ofo_gas_tranmiss?.name || ''}</li>
                       <li>การสั่งการ :  ${payload?.document7[i]?.event_doc_gas_shipper_ofo_match[payload?.document7[i]?.event_doc_gas_shipper_ofo_match?.length - 1]?.event_doc_gas_shipper_ofo?.ir === 1 ? 'เพิ่ม' : 'ลด'}</li>
                       <li>ปริมาณก๊าซ :  ${payload?.document7[i]?.event_doc_gas_shipper_ofo_match[payload?.document7[i]?.event_doc_gas_shipper_ofo_match?.length - 1]?.event_doc_gas_shipper_ofo?.nom_value_mmscfh || ''}</li>
                     </ul>
                   </div>
                   `,
-                filename: 'ofo_document.pdf',
+                // filename: 'ofo_document.pdf',
+                filename: fileName,
                 // filename: 'documents.zip',
                 contentType: 'application/pdf'
                 // contentType: 'application/zip',
@@ -2696,7 +3549,7 @@ export class EventService {
         const sendEmail = mailTSOFn(gTSO)
 
         try {
-          if(payload){
+          if (payload) {
             const templateDocCreate = {
               cc: [],
               header: header,
@@ -2708,7 +3561,7 @@ export class EventService {
               <div>
                 <ul>
                   <li>Event Code: ${payload?.event_nember || ''}</li>
-                  <li>ระบบส่งก๊าซ :  ${(payload?.event_doc_ofo_gas_tranmiss_id === 5 || payload?.event_doc_ofo_gas_tranmiss === 5) ? payload?.event_doc_ofo_gas_tranmiss_other : payload?.event_doc_ofo_gas_tranmiss?.name || ''}</li>
+                  <li>ระบบส่งก๊าซ :  ${payload?.event_doc_ofo_gas_tranmiss_id === 5 || payload?.event_doc_ofo_gas_tranmiss === 5 ? payload?.event_doc_ofo_gas_tranmiss_other : payload?.event_doc_ofo_gas_tranmiss?.name || ''}</li>
                 </ul>
               </div>
               `,
@@ -2727,6 +3580,11 @@ export class EventService {
       for (let i = 0; i < payload?.document8?.length; i++) {
         const excelBuffer = await this.doc8PDF(payload?.document8[i]?.id, null, null, payload?.document8[i]?.group_id, true)
         const sendEmail = await mailShipperFn(emailUse?.shipper, payload?.document8[i], gSHIPPER, 1013) // menus_id event 105 | (doc 1 2 3) Off-spec Gas 107 | (doc 3.9 4 5 6) Emergency/Difficult Day 106 | (doc 7 8) OFO 1013
+        const fileNameEventNumber = payload?.document8[i]?.event_runnumber?.event_nember?.replaceAll('OFO', 'OFO1')?.replaceAll('IF', 'IF1') || 'ofo_document';
+        const fileName = payload?.document8[i]?.document_code ? 
+          `${fileNameEventNumber}-${payload?.document8[i]?.document_code?.toString()?.padStart(2, '0') || ''}-${payload?.document8[i]?.group?.name || ''}.pdf` :
+          `${fileNameEventNumber}.pdf`;
+
         try {
           // doc_8_input_date
           const templateDocCreate = {
@@ -2746,7 +3604,8 @@ export class EventService {
               </ul>
             </div>
             `,
-            filename: 'ofo_document.pdf',
+            // filename: 'ofo_document.pdf',
+            filename: fileName,
             // filename: 'documents.zip',
             contentType: 'application/pdf'
             // contentType: 'application/zip',
@@ -2995,6 +3854,7 @@ export class EventService {
   async doc2Create(payload: any, userId: any) {
     const {
       event_date,
+      event_doc_status_id,
       ref_document,
       doc2_input_delivery_point_at_the_scene,
       doc2_input_date_time_of_the_incident,
@@ -3036,8 +3896,8 @@ export class EventService {
     const result = await this.prisma.$transaction(
       async (prisma) => {
         const newDate = getTodayNowAdd7()
-        const todayStart = getYearStartAdd7().toDate()
-        const todayEnd = getYearEndAdd7().toDate()
+        const todayStart = getTodayStartAdd7().toDate()
+        const todayEnd = getTodayEndAdd7().toDate()
 
         const group = await this.prisma.group.findFirst({
           where: {
@@ -3081,7 +3941,7 @@ export class EventService {
               }
             }
           }))
-        const eventNumber = !ref_document && `${newDate.format('YYYY')}-OSG-${(eventNumberCount > 0 ? eventNumberCount + 1 : 1).toString().padStart(4, '0')}`
+        const eventNumber = !ref_document && `${newDate.format('YYYYMMDD')}-OSG-${(eventNumberCount > 0 ? eventNumberCount + 1 : 1).toString().padStart(2, '0')}`
 
         const createEventRunnumber = !ref_document
           ? await prisma.event_runnumber.create({
@@ -3177,7 +4037,7 @@ export class EventService {
           event_doc_status: {
             connect: {
               // id: 2
-              id: 1
+              id: event_doc_status_id || 1
             }
           },
           group: {
@@ -3263,7 +4123,7 @@ export class EventService {
             event_doc_status: {
               connect: {
                 // id: 2
-                id: 1
+                id: event_doc_status_id || 1
               }
             },
             group: {
@@ -3306,8 +4166,7 @@ export class EventService {
 
         // shipper multi create
         for (let iShipper = 0; iShipper < shipper.length; iShipper++) {
-
-          const shipperUserTypeId = groupList.find(group => group.id == shipper[iShipper])?.user_type_id
+          const shipperUserTypeId = groupList.find((group) => group.id == shipper[iShipper])?.user_type_id
           //
           const shipperCreate = {
             event_date: getTodayNowAdd7(event_date).toDate(),
@@ -3321,7 +4180,7 @@ export class EventService {
             event_doc_status: {
               connect: {
                 // id: 2
-                id: 1
+                id: event_doc_status_id || 1
               }
             },
             group: {
@@ -3386,7 +4245,7 @@ export class EventService {
               event_doc_status: {
                 connect: {
                   // id: 2
-                  id: 1
+                  id: event_doc_status_id || 1
                 }
               },
               group: {
@@ -3507,6 +4366,7 @@ export class EventService {
       email_event_for_shipper,
       cc_email,
       event_date,
+      event_doc_status_id,
 
       doc2_input_delivery_point_at_the_scene,
       doc2_input_date_time_of_the_incident,
@@ -3515,7 +4375,11 @@ export class EventService {
       doc2_input_duration_that_is_expected_to_be_completed,
       doc2_input_duration_of_the_gas_travel_to_various_points,
       doc2_input_note,
-      longdo_dict
+      longdo_dict,
+
+      zone_ck,
+      zone_other,
+      zone_text
     } = payload
 
     const group = await this.prisma.group.findFirst({
@@ -3539,7 +4403,6 @@ export class EventService {
 
     const result = await this.prisma.$transaction(
       async (prisma) => {
-
         if (userTypeId !== 2 && userTypeId !== 1) {
           //tso create
           throw new HttpException(
@@ -3590,6 +4453,19 @@ export class EventService {
           }
         })
 
+        if(zone_ck && getEventDocument?.event_runnumber?.id && zone_ck != getEventDocument.event_runnumber.zone_ck){
+          await prisma.event_runnumber.update({
+            where: {
+              id: getEventDocument.event_runnumber_id
+            },
+            data: {
+              zone_ck: zone_ck,
+              zone_other: zone_other,
+              zone_text: zone_text
+            }
+          })
+        }
+
         // -----
         //  const contractCodeCount = await prisma.event_document.count({
         //     where: {
@@ -3607,6 +4483,7 @@ export class EventService {
           const contractCodeCount = await prisma.event_document.count({
             where: {
               event_runnumber_id: getEventDocument?.event_runnumber_id,
+              event_doc_master_id: 2,
               document_code: {
                 not: null
               }
@@ -3627,7 +4504,7 @@ export class EventService {
             update_date_num: getTodayNowAdd7().unix(),
             update_by: Number(userId),
 
-            event_doc_status_id: 2
+            event_doc_status_id: event_doc_status_id || 2
           }
 
           const updateEventDocument = await prisma.event_document.updateMany({
@@ -3711,7 +4588,7 @@ export class EventService {
           // shipper multi create
           for (let iShipper = 0; iShipper < shipper.length; iShipper++) {
             //
-            const shipperUserTypeId = groupList.find(group => group.id == shipper[iShipper])?.user_type_id
+            const shipperUserTypeId = groupList.find((group) => group.id == shipper[iShipper])?.user_type_id
 
             const shipperCreate = {
               document_code: contractCodeCount + (iShipper + 1),
@@ -3724,7 +4601,7 @@ export class EventService {
               },
               event_doc_status: {
                 connect: {
-                  id: 2
+                  id: event_doc_status_id || 2
                 }
               },
               group: {
@@ -3789,7 +4666,7 @@ export class EventService {
                 },
                 event_doc_status: {
                   connect: {
-                    id: 2
+                    id: event_doc_status_id || 2
                   }
                 },
                 group: {
@@ -3881,9 +4758,10 @@ export class EventService {
             emailUse
           }
         } else {
-           const contractCodeCount = await prisma.event_document.count({
+          const contractCodeCount = await prisma.event_document.count({
             where: {
               event_runnumber_id: getEventDocument?.event_runnumber_id,
+              event_doc_master_id: 2,
               document_code: {
                 not: null
               }
@@ -4007,7 +4885,7 @@ export class EventService {
 
           // shipper multi create
           for (let iShipper = 0; iShipper < nshipper.length; iShipper++) {
-            const shipperUserTypeId = groupList.find(group => group.id == shipper[iShipper])?.user_type_id
+            const shipperUserTypeId = groupList.find((group) => group.id == shipper[iShipper])?.user_type_id
             //
             const shipperCreate = {
               document_code: contractCodeCount + (iShipper + 1),
@@ -4020,7 +4898,7 @@ export class EventService {
               },
               event_doc_status: {
                 connect: {
-                  id: 2
+                  id: event_doc_status_id || 2
                 }
               },
               group: {
@@ -4085,7 +4963,7 @@ export class EventService {
                 },
                 event_doc_status: {
                   connect: {
-                    id: 2
+                    id: event_doc_status_id || 2
                   }
                 },
                 group: {
@@ -4198,7 +5076,9 @@ export class EventService {
       }
     })
 
+    if(event_doc_status_id != 1){
     await this.sendEmailCondition(result?.emailUse, findOnce, payload, 2, userId, undefined, userTypeId)
+    }
 
     return findOnce
   }
@@ -4241,7 +5121,7 @@ export class EventService {
     const groupId = group?.id
 
     const result =
-      userTypeId === 3
+      (userTypeId === 3 || userTypeId === 4) 
         ? await this.prisma.event_document.findFirst({
             where: {
               event_runnumber_id: Number(id),
@@ -4711,6 +5591,7 @@ export class EventService {
         group: true,
         group_id: true,
         event_runnumber: true,
+        document_code: true,
         doc2_input_delivery_point_at_the_scene: true,
         doc2_input_date_time_of_the_incident: true
       }
@@ -4757,15 +5638,32 @@ export class EventService {
       }
     })
 
-    const shipperEmailArr = [docId?.group?.email || null, shipperCreate?.email || null]?.filter((f: any) => f !== null).join(', ')
-
-    const header = event_doc_status_id === 3 ? `Shipper ${docId?.group?.name} ตอบรับการแจ้งเหตุคุณภาพก๊าซนำเข้าไม่อยู่ในข้อกำหนด` : event_doc_status_id === 4 ? `Shipper ${docId?.group?.name} ปฏิเสธการแจ้งเหตุคุณภาพก๊าซนำเข้าไม่อยู่ในข้อกำหนด` : ``
+    // const shipperEmailArr = [docId?.group?.email || null, shipperCreate?.email || null]?.filter((f: any) => f !== null).join(', ')
+    const group = await this.prisma.group.findFirst({
+          where: {
+            account_manage: {
+              some: {
+                account_id: Number(userId)
+              }
+            }
+          },
+          select: {
+            name:true
+          }
+        })
+    // https://app.clickup.com/t/9018502823/86exqzj71
+    const header = event_doc_status_id === 3 ? `Shipper ${group?.name} ตอบรับการแจ้งเหตุคุณภาพก๊าซนำเข้าไม่อยู่ในข้อกำหนด` : event_doc_status_id === 4 ? `Shipper ${group?.name} ปฏิเสธการแจ้งเหตุคุณภาพก๊าซนำเข้าไม่อยู่ในข้อกำหนด` : ``
     const subject = event_doc_status_id === 3 ? 27 : event_doc_status_id === 4 ? 28 : 27
 
     const excelBuffer = await this.doc2PDF(docId?.id, null, null, docId?.group_id, true)
     try {
       const emailNotificationData = await emailNotificationDAM(this.prisma, subject) // emailNotificationData?.subject subject: emailNotificationData?.subject || "", detail: emailNotificationData?.detail || "",
       const tsoMail = await emailGetpermissionEmailTSO(this.prisma, 107) // menus_id event 105 | (doc 1 2 3) Off-spec Gas 107 | (doc 3.9 4 5 6) Emergency/Difficult Day 106 | (doc 7 8) OFO 1013
+
+      const fileNameEventNumber = docId?.event_runnumber?.event_nember?.replaceAll('OSG', 'OSG2') || 'offspec_document'
+      const fileName = docId?.document_code ? 
+        `${fileNameEventNumber}-${docId?.document_code?.toString()?.padStart(2, '0') || ''}-${docId?.group?.name || ''}.pdf` :
+        `${fileNameEventNumber}.pdf`;
 
       const originalData = {
         cc: null,
@@ -4785,7 +5683,8 @@ export class EventService {
           </ul>
         </div>
         `,
-        filename: 'offspec_document.pdf',
+        // filename: 'offspec_document.pdf',
+        filename: fileName,
         contentType: 'application/pdf'
       }
       await sendEmailProviderCustomDocs(originalData)
@@ -4809,7 +5708,7 @@ export class EventService {
     })
   }
 
-  async doc2PDF(id: any, userId: any, res: any, shipperIds?: any, buff?: any) {
+  async doc2PDF(id: any, userId: any, res: any, shipperIds?: any, buff?: any, previewDocument?: any) {
     const logoImage = `data:image/png;base64,${logoPtt}`
     const logoUsed = `data:image/png;base64,${used}`
     const logoNotUsed = `data:image/png;base64,${notUsed}`
@@ -4839,10 +5738,10 @@ export class EventService {
         }
       }
     })
-    const userTypeId = group?.user_type?.id
+    const userTypeId = previewDocument ? 3 : group?.user_type?.id
     const groupId = group?.id
     if (userTypeId === 3 || userTypeId === 4) {
-      const findRunnumber = await this.prisma.event_runnumber?.findFirst({
+      const findRunnumber = previewDocument?.event_runnumber ?? (await this.prisma.event_runnumber?.findFirst({
         where: {
           event_document: {
             some: {
@@ -4850,20 +5749,20 @@ export class EventService {
             }
           }
         }
-      })
+      }))
 
-      const rdoc1Find = await this.doc2Find(findRunnumber?.id, userId, null, shipperIds)
-      const document_code_doc2 = `${findRunnumber?.event_nember}/${rdoc1Find?.document_code || ''}-${group?.name}`
+      const rdoc1Find = previewDocument ?? (await this.doc2Find(findRunnumber?.id, userId, null, shipperIds))
+      const event_nember = rdoc1Find?.event_runnumber?.event_nember?.replaceAll('OSG', 'OSG2')
+      const document_code_doc2 = `${event_nember}-${rdoc1Find?.document_code ? `${rdoc1Find?.document_code.toString().padStart(2, '0')}-${group?.name}` : 'Auto Gen'}`
 
       const event_document_action = rdoc1Find?.event_document_action
 
       const toAction = event_document_action?.find((f: any) => (f?.user_type_id === 3 || f?.user_type_id === 4) && f?.group_id === groupId)
       const toFullname = toAction?.event_doc_status_id !== 1 && toAction?.event_doc_status_id !== 2 && toAction?.create_by_account?.first_name && toAction?.create_by_account?.last_name ? `${toAction?.create_by_account?.first_name} ${toAction?.create_by_account?.last_name}` : ''
 
-
       const userType_ = toAction?.group?.user_type_id // (userType_ === 3 ? ' Shipper' : "")
-      const toCompany = (toAction?.group?.name && toAction?.group?.name + (userType_ === 3 ? ' Shipper' : "")) || ''
-      const toDate = dayjs(toAction?.create_date).locale('th')
+      const toCompany = (toAction?.group?.name && toAction?.group?.name + (userType_ === 3 ? ' Shipper' : '')) || ''
+      const toDate = toAction ? dayjs(toAction?.create_date).locale('th') : null
       const toSignature = (toAction?.event_doc_status_id !== 1 && toAction?.event_doc_status_id !== 2 && toAction?.create_by_account?.signature_base_64) || '' //
 
       // ----
@@ -4874,7 +5773,6 @@ export class EventService {
 
       const fromDate = dayjs(rdoc1Find?.create_date).locale('th')
 
-      const event_nember = rdoc1Find?.event_runnumber?.event_nember
       const event_doc_status = rdoc1Find?.event_doc_status?.id // 3 accept, 4 reject, 5 Acknowledge
       const event_runnumber = dayjs(rdoc1Find?.event_date).locale('th')
       const input_delivery_point_at_the_scene = rdoc1Find?.doc2_input_delivery_point_at_the_scene
@@ -4915,7 +5813,7 @@ export class EventService {
                     alignment: 'right'
                   },
                   {
-                    text: `วันเดือนปีเอกสาร: ……${event_runnumber.format('DD')}…/……${event_runnumber.format('MMM')}……${event_runnumber.format('BBBB')}…………`,
+                    text: `วันเดือนปีเอกสาร: ……${event_runnumber.format('DD')}…/…${event_runnumber.format('MMM')}…/…${event_runnumber.format('BBBB')}…………`,
                     fontSize: 12,
                     alignment: 'right'
                   }
@@ -5090,7 +5988,7 @@ export class EventService {
                   {
                     stack: [
                       {
-                        text: 'ส่วนของผู้ใช้บริการ',
+                        text: 'ส่วนของผู้ให้บริการ',
                         bold: true,
                         decoration: 'underline',
                         margin: [0, 0, 0, 5]
@@ -5199,83 +6097,27 @@ export class EventService {
               body: [
                 [
                   {
-                    stack: [
-                      // // https://app.clickup.com/t/86eug8bw8
-                      fromSignature
-                        ? {
-                            columns: [
-                              {
-                                text: 'แจ้งโดย ',
-                                width: 'auto',
-                                alignment: 'right'
-                              },
-                              {
-                                image: fromSignature, // base64 หรือ path
-                                width: 50,
-                                alignment: 'center'
-                              },
-                              {
-                                text: '',
-                                width: 'auto',
-                                alignment: 'left'
-                              }
-                            ],
-                            columnGap: 15, // ระยะห่างระหว่างวงเล็บกับภาพ
-                            margin: [0, 2, 0, 5] // ปรับระยะรอบภาพ
-                          }
-                        : {
-                            text: `แจ้งโดย `
-                          },
-                      {
-                        text: fromFullname ? `( ${fromFullname} )` : `(                                   )`
-                      },
-                      {
-                        text: `หน่วยงาน ${fromCompany} (ผู้ให้บริการ)`
-                      },
-                      {
-                        text: `เวลา : ${fromDate.format('HH:mm')} น. วันที่/เดือน/ปี: ${fromDate.format('DD')} / ${fromDate.format('MM')} / ${fromDate.format('BB')}`
-                      }
-                    ],
+                    stack: this.pdfSignBlock({
+                      label: 'แจ้งโดย',
+                      signature: fromSignature,
+                      name: fromFullname,
+                      company: fromCompany,
+                      role: 'ผู้ให้บริการ',
+                      timeText: fromDate.format('HH:mm'),
+                      dateText: `${fromDate.format('DD')} / ${fromDate.format('MM')} / ${fromDate.format('BBBB')}`
+                    }),
                     margin: [5, 5, 5, 5]
                   },
                   {
-                    stack: [
-                      toSignature
-                        ? {
-                            columns: [
-                              {
-                                text: 'รับทราบโดย',
-                                width: 'auto',
-                                alignment: 'right'
-                              },
-                              {
-                                image: toSignature, // base64 หรือ path
-                                width: 50,
-                                alignment: 'center'
-                              },
-                              {
-                                text: '',
-                                width: 'auto',
-                                alignment: 'left'
-                              }
-                            ],
-                            columnGap: 15, // ระยะห่างระหว่างวงเล็บกับภาพ
-                            margin: [0, 2, 0, 5] // ปรับระยะรอบภาพ
-                          }
-                        : {
-                            text: `รับทราบโดย`
-                          },
-                      {
-                        text: toFullname ? `( ${toFullname} )` : `(                                   )`
-                      },
-
-                      {
-                        text: `หน่วยงาน ${rdoc1Find?.event_doc_status?.id === 2 ? ' ' : toCompany} (ผู้ใช้บริการ)`
-                      },
-                      {
-                        text: `เวลา : ${rdoc1Find?.event_doc_status?.id === 2 ? ' ' : toDate.format('HH:mm')} น. วันที่/เดือน/ปี: ${rdoc1Find?.event_doc_status?.id === 2 ? ' ' : toDate.format('DD')} / ${rdoc1Find?.event_doc_status?.id === 2 ? ' ' : toDate.format('MM')} / ${rdoc1Find?.event_doc_status?.id === 2 ? ' ' : toDate.format('BB')}`
-                      }
-                    ],
+                    stack: this.pdfSignBlock({
+                      label: 'รับทราบโดย',
+                      signature: toSignature,
+                      name: toFullname,
+                      company: rdoc1Find?.event_doc_status?.id === 2 ? '' : toCompany,
+                      role: 'ผู้ใช้บริการ',
+                      timeText: toDate && rdoc1Find?.event_doc_status?.id !== 2 ? toDate.format('HH:mm') : ' ',
+                      dateText: toDate && rdoc1Find?.event_doc_status?.id !== 2 ? `${toDate.format('DD')} / ${toDate.format('MM')} / ${toDate.format('BBBB')}` : ' '
+                    }),
                     margin: [5, 5, 5, 5]
                   }
                 ]
@@ -5321,10 +6163,14 @@ export class EventService {
           })
         })
       } else {
+        const fileNameEventNumber = event_nember || 'offspec_document';
+        const fileName = rdoc1Find?.document_code ? 
+          `${fileNameEventNumber}-${rdoc1Find?.document_code?.toString()?.padStart(2, '0') || ''}.pdf` :
+          `${fileNameEventNumber}.pdf`;
         const pdfDocGenerator = pdfMake.createPdf(docDefinition)
         pdfDocGenerator.getBuffer((buffer) => {
           res.setHeader('Content-Type', 'application/pdf')
-          res.setHeader('Content-Disposition', `attachment; filename=offspec_${id}.pdf`)
+          res.setHeader('Content-Disposition', `attachment; filename=${fileName}`)
           res.end(buffer)
         })
       }
@@ -5374,7 +6220,8 @@ export class EventService {
 
         const rdoc1Find = await this.doc2Find(findRunnumber?.id, null, groups)
 
-        const document_code_doc2 = `${findRunnumber?.event_nember}/${rdoc1Find?.document_code || ''}-${groups?.name}`
+        const event_nember = rdoc1Find?.event_runnumber?.event_nember?.replaceAll('OSG', 'OSG2')
+        const document_code_doc2 = `${event_nember}-${rdoc1Find?.document_code ? `${rdoc1Find?.document_code.toString().padStart(2, '0')}-${groups?.name}` : 'Auto Gen'}`
 
         const event_document_action = rdoc1Find?.event_document_action
 
@@ -5382,7 +6229,7 @@ export class EventService {
         const toFullname = toAction?.event_doc_status_id !== 1 && toAction?.event_doc_status_id !== 2 && toAction?.create_by_account?.first_name && toAction?.create_by_account?.last_name ? `${toAction?.create_by_account?.first_name} ${toAction?.create_by_account?.last_name}` : ''
 
         const userType_ = toAction?.group?.user_type_id // (userType_ === 3 ? ' Shipper' : "")
-        const toCompany = (toAction?.group?.name && toAction?.group?.name + (userType_ === 3 ? ' Shipper' : "")) || ''
+        const toCompany = (toAction?.group?.name && toAction?.group?.name + (userType_ === 3 ? ' Shipper' : '')) || ''
         const toDate = dayjs(toAction?.create_date).locale('th')
         const toSignature = (toAction?.event_doc_status_id !== 1 && toAction?.event_doc_status_id !== 2 && toAction?.create_by_account?.signature_base_64) || '' //
 
@@ -5394,7 +6241,6 @@ export class EventService {
 
         const fromDate = dayjs(rdoc1Find?.create_date).locale('th')
 
-        const event_nember = rdoc1Find?.event_runnumber?.event_nember
         const event_doc_status = rdoc1Find?.event_doc_status?.id // 3 accept, 4 reject, 5 Acknowledge
         const event_runnumber = dayjs(rdoc1Find?.event_date).locale('th')
         const input_delivery_point_at_the_scene = rdoc1Find?.doc2_input_delivery_point_at_the_scene
@@ -5435,7 +6281,7 @@ export class EventService {
                       alignment: 'right'
                     },
                     {
-                      text: `วันเดือนปีเอกสาร: ……${event_runnumber.format('DD')}…/……${event_runnumber.format('MMM')}……${event_runnumber.format('BBBB')}…………`,
+                      text: `วันเดือนปีเอกสาร: ……${event_runnumber.format('DD')}…/…${event_runnumber.format('MMM')}…/…${event_runnumber.format('BBBB')}…………`,
                       fontSize: 12,
                       alignment: 'right'
                     }
@@ -5719,116 +6565,27 @@ export class EventService {
                 body: [
                   [
                     {
-                      stack: [
-                        // // https://app.clickup.com/t/86eug8bw8
-                        fromSignature
-                          ? {
-                              columns: [
-                                {
-                                  text: 'แจ้งโดย ',
-                                  width: 'auto',
-                                  alignment: 'right'
-                                },
-                                {
-                                  image: fromSignature, // base64 หรือ path
-                                  width: 50,
-                                  alignment: 'center'
-                                },
-                                {
-                                  text: '',
-                                  width: 'auto',
-                                  alignment: 'left'
-                                }
-                              ],
-                              columnGap: 15, // ระยะห่างระหว่างวงเล็บกับภาพ
-                              margin: [0, 2, 0, 5] // ปรับระยะรอบภาพ
-                            }
-                          : {
-                              text: `แจ้งโดย `
-                            },
-                        {
-                          text: fromFullname ? `( ${fromFullname} )` : `(                                   )`
-                        },
-
-                        // { text: `แจ้งโดย ${fromFullname}` },
-                        // fromSignature
-                        //   ? {
-                        //       columns: [
-                        //         { text: '(', width: 'auto', alignment: 'right' },
-                        //         {
-                        //           image: fromSignature, // base64 หรือ path
-                        //           width: 50,
-                        //           alignment: 'center',
-                        //         },
-                        //         { text: ')', width: 'auto', alignment: 'left' },
-                        //       ],
-                        //       columnGap: 15, // ระยะห่างระหว่างวงเล็บกับภาพ
-                        //       margin: [0, 2, 0, 5], // ปรับระยะรอบภาพ
-                        //     }
-                        //   : { text: `(                                   )` },
-                        {
-                          text: `หน่วยงาน ${fromCompany} (ผู้ให้บริการ)`
-                        },
-                        {
-                          text: `เวลา : ${fromDate.format('HH:mm')} น. วันที่/เดือน/ปี: ${fromDate.format('DD')} / ${fromDate.format('MM')} / ${fromDate.format('BB')}`
-                        }
-                      ],
+                      stack: this.pdfSignBlock({
+                        label: 'แจ้งโดย',
+                        signature: fromSignature,
+                        name: fromFullname,
+                        company: fromCompany,
+                        role: 'ผู้ให้บริการ',
+                        timeText: fromDate.format('HH:mm'),
+                        dateText: `${fromDate.format('DD')} / ${fromDate.format('MM')} / ${fromDate.format('BBBB')}`
+                      }),
                       margin: [5, 5, 5, 5]
                     },
                     {
-                      stack: [
-                        // // https://app.clickup.com/t/86eug8bw8
-                        toSignature
-                          ? {
-                              columns: [
-                                {
-                                  text: 'รับทราบโดย',
-                                  width: 'auto',
-                                  alignment: 'right'
-                                },
-                                {
-                                  image: toSignature, // base64 หรือ path
-                                  width: 50,
-                                  alignment: 'center'
-                                },
-                                {
-                                  text: '',
-                                  width: 'auto',
-                                  alignment: 'left'
-                                }
-                              ],
-                              columnGap: 15, // ระยะห่างระหว่างวงเล็บกับภาพ
-                              margin: [0, 2, 0, 5] // ปรับระยะรอบภาพ
-                            }
-                          : {
-                              text: `รับทราบโดย`
-                            },
-                        {
-                          text: toFullname ? `( ${toFullname} )` : `(                                   )`
-                        },
-                        // { text: `รับทราบโดย${toFullname}` },
-                        // toSignature
-                        //   ? {
-                        //       columns: [
-                        //         { text: '(', width: 'auto', alignment: 'right' },
-                        //         {
-                        //           image: toSignature, // base64 หรือ path
-                        //           width: 50,
-                        //           alignment: 'center',
-                        //         },
-                        //         { text: ')', width: 'auto', alignment: 'left' },
-                        //       ],
-                        //       columnGap: 5, // ระยะห่างระหว่างวงเล็บกับภาพ
-                        //       margin: [0, 2, 0, 5], // ปรับระยะรอบภาพ
-                        //     }
-                        //   : { text: `(                                   )` },
-                        {
-                          text: `หน่วยงาน ${rdoc1Find?.event_doc_status?.id === 2 ? ' ' : toCompany} (ผู้ใช้บริการ)`
-                        },
-                        {
-                          text: `เวลา : ${rdoc1Find?.event_doc_status?.id === 2 ? ' ' : toDate.format('HH:mm')} น. วันที่/เดือน/ปี: ${rdoc1Find?.event_doc_status?.id === 2 ? ' ' : toDate.format('DD')} / ${rdoc1Find?.event_doc_status?.id === 2 ? ' ' : toDate.format('MM')} / ${rdoc1Find?.event_doc_status?.id === 2 ? ' ' : toDate.format('BB')}`
-                        }
-                      ],
+                      stack: this.pdfSignBlock({
+                        label: 'รับทราบโดย',
+                        signature: toSignature,
+                        name: toFullname,
+                        company: rdoc1Find?.event_doc_status?.id === 2 ? '' : toCompany,
+                        role: 'ผู้ใช้บริการ',
+                        timeText: toDate && rdoc1Find?.event_doc_status?.id !== 2 ? toDate.format('HH:mm') : ' ',
+                        dateText: toDate && rdoc1Find?.event_doc_status?.id !== 2 ? `${toDate.format('DD')} / ${toDate.format('MM')} / ${toDate.format('BBBB')}` : ' '
+                      }),
                       margin: [5, 5, 5, 5]
                     }
                   ]
@@ -5858,8 +6615,13 @@ export class EventService {
 
         const buffer = await this.getPdfBuffer(docDefinition) // แปลงเป็น Buffer แบบ Node.js
 
+        const fileName = rdoc1Find?.document_code ? 
+          `${event_nember}-${rdoc1Find?.document_code?.toString()?.padStart(2, '0') || ''}-${group_name || ''}.pdf` :
+          `${event_nember || `offspec_${group_name}`}.pdf`;
+
         archive.append(buffer, {
-          name: `offspec_${group_name}.pdf`
+          // name: `offspec_${group_name}.pdf`
+          name: fileName
         })
       }
 
@@ -6173,6 +6935,7 @@ export class EventService {
       event_date,
       ref_document,
       longdo_dict,
+      event_doc_status_id,
 
       doc3_input_shipper_doc_number, // doc3 ผู้ใช้ เอกสารเลขที่
       doc3_input_shipper_doc_quality, // doc3 ผู้ใช้ เอกสารแจ้งเตือนคุณภาพ
@@ -6286,6 +7049,9 @@ export class EventService {
         })
 
         console.log('createEventRunnumber : ', createEventRunnumber)
+        const isShipperRefDoc1 = (userTypeId === 3 || userTypeId === 4) && (doc3_input_shipper_doc_quality == 1 || doc3_input_shipper_doc_quality == '1');
+        const hasDoc2 = createEventRunnumber?.event_document?.some(event_document => event_document.event_doc_master_id === 2) || false;
+        const docQuality = (isShipperRefDoc1 && hasDoc2) ? '2' : doc3_input_shipper_doc_quality || null;
         // console.log('event_document : ', createEventRunnumber?.event_document?.filter((f:any) => f?.event_doc_master_id === 2));
         // const doc2Shipper = createEventRunnumber?.event_document?.filter((f:any) => f?.event_doc_master_id === 2 && f?.group_id === groupId && f?.event_doc_status_id === 3)
         // console.log('doc2Shipper : ', doc2Shipper);
@@ -6303,7 +7069,7 @@ export class EventService {
           event_doc_status: {
             connect: {
               // id: userTypeId === 2 ? 2 : 1
-              id: 1
+              id: event_doc_status_id || 1
             }
           },
           group: {
@@ -6322,7 +7088,7 @@ export class EventService {
             }
           },
           doc3_input_shipper_doc_number: doc3_input_shipper_doc_number || null,
-          doc3_input_shipper_doc_quality: doc3_input_shipper_doc_quality || null,
+          doc3_input_shipper_doc_quality: docQuality,
           doc3_input_shipper_down_date: (doc3_input_shipper_down_date && getTodayNowAdd7(doc3_input_shipper_down_date).toDate()) || null,
           doc3_input_shipper_time_event_start_date: (doc3_input_shipper_time_event_start_date && getTodayNowAdd7(doc3_input_shipper_time_event_start_date).toDate()) || null,
           doc3_input_shipper_time_event_start_time: doc3_input_shipper_time_event_start_time || null,
@@ -6330,7 +7096,7 @@ export class EventService {
           doc3_input_shipper_time_event_end_time: doc3_input_shipper_time_event_end_time || null,
           doc3_input_shipper_time_event_summary: doc3_input_shipper_time_event_summary || null,
 
-          doc3_input_tso_doc_number: (userTypeId === 2 || userTypeId === 1) ? doc3_input_tso_doc_number || null : docCode2,
+          doc3_input_tso_doc_number: userTypeId === 2 || userTypeId === 1 ? doc3_input_tso_doc_number || null : docCode2,
           doc3_input_tso_down_date: (doc3_input_tso_down_date && getTodayNowAdd7(doc3_input_tso_down_date).toDate()) || null,
           doc3_input_tso_disapeared_date: (doc3_input_tso_disapeared_date && getTodayNowAdd7(doc3_input_tso_disapeared_date).toDate()) || null,
           doc3_input_tso_disapeared_time: doc3_input_tso_disapeared_time || null,
@@ -6397,7 +7163,7 @@ export class EventService {
             event_doc_status: {
               connect: {
                 // id: userTypeId === 2 ? 2 : 1
-                id: 1
+                id: event_doc_status_id || 1
               }
             },
             group: {
@@ -6425,23 +7191,27 @@ export class EventService {
           }
         })
 
-        if (userTypeId === 2 || userTypeId === 1) {
-          const groupList = await this.prisma.group.findMany({
-            where: {
-              id: {
-                in: shipper
-              }
-            },
-            select: {
-              id: true,
-              user_type_id: true
+        const baseActionCreate = {
+          event_doc_status: {
+            connect: {
+              // id: 2
+              id: event_doc_status_id || 1
             }
-          })
-          // shipper multi create
-          for (let iShipper = 0; iShipper < shipper.length; iShipper++) {
-            const shipperUserTypeId = groupList.find(group => group.id == shipper[iShipper])?.user_type_id
-            //
-            const shipperCreate = {
+          },
+          event_doc_master: {
+            connect: {
+              id: 3
+            }
+          },
+          create_date: getTodayNowAdd7().toDate(),
+          create_date_num: getTodayNowAdd7().unix(),
+          create_by_account: {
+            connect: {
+              id: Number(userId)
+            }
+          }
+        }
+        const baseShipperCreate = {
               event_date: getTodayNowAdd7(event_date).toDate(),
               ref_document: createEventDocument?.id,
               event_runnumber: {
@@ -6452,17 +7222,7 @@ export class EventService {
               event_doc_status: {
                 connect: {
                   // id: 2
-                  id: 1
-                }
-              },
-              group: {
-                connect: {
-                  id: shipper[iShipper]
-                }
-              },
-              user_type: {
-                connect: {
-                  id: shipperUserTypeId || 3
+                  id: event_doc_status_id || 1
                 }
               },
               event_doc_master: {
@@ -6473,7 +7233,6 @@ export class EventService {
               longdo_dict: longdo_dict || null,
 
               doc3_input_shipper_doc_number: doc3_input_shipper_doc_number || null,
-              doc3_input_shipper_doc_quality: doc3_input_shipper_doc_quality || null,
               doc3_input_shipper_down_date: (doc3_input_shipper_down_date && getTodayNowAdd7(doc3_input_shipper_down_date).toDate()) || null,
               doc3_input_shipper_time_event_start_date: (doc3_input_shipper_time_event_start_date && getTodayNowAdd7(doc3_input_shipper_time_event_start_date).toDate()) || null,
               doc3_input_shipper_time_event_start_time: doc3_input_shipper_time_event_start_time || null,
@@ -6494,6 +7253,94 @@ export class EventService {
                   id: Number(userId)
                 }
               }
+            }
+
+        
+        if(isShipperRefDoc1 && hasDoc2){
+          const shipperCreate = {
+            ...baseShipperCreate,
+            group: {
+              connect: {
+                id: groupId
+              }
+            },
+            user_type: {
+              connect: {
+                id: userTypeId || 3
+              }
+            },
+            doc3_input_shipper_doc_quality: '1',
+          }
+          const createEventDocumentShipper = await prisma.event_document.create({
+            data: shipperCreate
+          })
+
+          if (file && file.length > 0) {
+            const fileData = file?.map((fileItem: any) => {
+              return {
+                url: fileItem,
+                event_document_id: Number(createEventDocumentShipper?.id),
+                create_date: getTodayNowAdd7().toDate(),
+                create_date_num: getTodayNowAdd7().unix(),
+                create_by: Number(userId)
+              }
+            })
+            await prisma.event_document_file.createMany({
+              data: fileData
+            })
+          }
+
+          await prisma.event_document_action.create({
+            data: {
+              ...baseActionCreate,
+              event_document: {
+                connect: {
+                  id: createEventDocumentShipper?.id
+                }
+              },
+              group: {
+                connect: {
+                  id: groupId
+                }
+              },
+              user_type: {
+                connect: {
+                  id: userTypeId || 3
+                }
+              },
+            }
+          })
+        }
+        
+        // if (userTypeId === 2 || userTypeId === 1) {
+          const groupList = await this.prisma.group.findMany({
+            where: {
+              id: {
+                in: shipper
+              }
+            },
+            select: {
+              id: true,
+              user_type_id: true
+            }
+          })
+          // shipper multi create
+          for (let iShipper = 0; iShipper < shipper.length; iShipper++) {
+            const shipperUserTypeId = groupList.find((group) => group.id == shipper[iShipper])?.user_type_id
+            //
+            const shipperCreate = {
+              ...baseShipperCreate,
+              group: {
+                connect: {
+                  id: shipper[iShipper]
+                }
+              },
+              user_type: {
+                connect: {
+                  id: shipperUserTypeId || 3
+                }
+              },
+              doc3_input_shipper_doc_quality: docQuality,
             }
 
             const createEventDocumentShipper = await prisma.event_document.create({
@@ -6517,15 +7364,10 @@ export class EventService {
 
             await prisma.event_document_action.create({
               data: {
+                ...baseActionCreate,
                 event_document: {
                   connect: {
                     id: createEventDocumentShipper?.id
-                  }
-                },
-                event_doc_status: {
-                  connect: {
-                    // id: 2
-                    id: 1
                   }
                 },
                 group: {
@@ -6538,18 +7380,6 @@ export class EventService {
                     id: shipperUserTypeId || 3
                   }
                 },
-                event_doc_master: {
-                  connect: {
-                    id: 3
-                  }
-                },
-                create_date: getTodayNowAdd7().toDate(),
-                create_date_num: getTodayNowAdd7().unix(),
-                create_by_account: {
-                  connect: {
-                    id: Number(userId)
-                  }
-                }
               }
             })
           }
@@ -6585,7 +7415,7 @@ export class EventService {
             (await prisma.event_document_cc_email.createMany({
               data: CcEmail
             }))
-        }
+        // }
 
         // email
         let emailUse = {
@@ -6708,7 +7538,6 @@ export class EventService {
 
     const result = await this.prisma.$transaction(
       async (prisma) => {
-
         let getEventDocument = await prisma.event_document.findFirst({
           where: {
             id: Number(id)
@@ -6750,6 +7579,7 @@ export class EventService {
         const contractCodeCount = await prisma.event_document.count({
           where: {
             event_runnumber_id: getEventDocument?.event_runnumber?.id,
+            event_doc_master_id: 3,
             document_code: {
               not: null
             }
@@ -6757,13 +7587,16 @@ export class EventService {
         })
         console.log('contractCodeCount : ', contractCodeCount)
         console.log('getEventDocument : ', getEventDocument)
+        const isShipperRefDoc1 = (userTypeId === 3 || userTypeId === 4) && (doc3_input_shipper_doc_quality == 1 || doc3_input_shipper_doc_quality == '1');
+        const hasDoc2 = getEventDocument?.event_runnumber?.event_document?.some(event_document => event_document.event_doc_master_id === 2) || false;
+        const docQuality = (isShipperRefDoc1 && hasDoc2) ? '2' : doc3_input_shipper_doc_quality || null;
 
         if (getEventDocument?.event_doc_status_id === 1) {
           console.log('userTypeId : ', userTypeId)
           if (userTypeId != 1 && userTypeId != 2) {
             const useCreate = {
               doc3_input_shipper_doc_number: doc3_input_shipper_doc_number || null,
-              doc3_input_shipper_doc_quality: doc3_input_shipper_doc_quality || null,
+              doc3_input_shipper_doc_quality: docQuality,
               doc3_input_shipper_down_date: (doc3_input_shipper_down_date && getTodayNowAdd7(doc3_input_shipper_down_date).toDate()) || null,
               doc3_input_shipper_time_event_start_date: (doc3_input_shipper_time_event_start_date && getTodayNowAdd7(doc3_input_shipper_time_event_start_date).toDate()) || null,
               doc3_input_shipper_time_event_start_time: doc3_input_shipper_time_event_start_time || null,
@@ -6779,7 +7612,7 @@ export class EventService {
               doc3_input_notifyby: doc3_input_notifyby || null,
               doc3_input_shipper_cpn_name: doc3_input_shipper_cpn_name || null,
 
-              event_doc_status_id: 2,
+              event_doc_status_id: event_doc_status_id || 2,
               document_code: contractCodeCount + 1,
 
               update_date: getTodayNowAdd7().toDate(),
@@ -6848,179 +7681,6 @@ export class EventService {
               }
             })
 
-            // let nshipper = []
-            // for (let inshipper = 0; inshipper < shipper?.length; inshipper++) {
-            //   const findShipper = getEventDocument?.event_runnumber?.event_document?.find((f: any) => {
-            //     return f?.group_id === shipper[inshipper] && f?.event_doc_master_id === 3
-            //   })
-            //   if (!findShipper) {
-            //     nshipper.push(shipper[inshipper])
-            //   }
-            // }
-            // let nemail_event_for_shipper = []
-            // for (let inemail_event_for_shipper = 0; inemail_event_for_shipper < email_event_for_shipper?.length; inemail_event_for_shipper++) {
-            //   const findEmail_event_for_shipper = getEventDocument?.event_document_email_group_for_event?.find((f: any) => {
-            //     return f?.edit_email_group_for_event?.id === email_event_for_shipper[inemail_event_for_shipper]
-            //   })
-            //   if (!findEmail_event_for_shipper) {
-            //     nemail_event_for_shipper.push(email_event_for_shipper[inemail_event_for_shipper])
-            //   }
-            // }
-            // let ncc_email = []
-            // for (let incc_email = 0; incc_email < cc_email?.length; incc_email++) {
-            //   const findCc_email = getEventDocument?.event_document_cc_email?.find((f: any) => {
-            //     return f?.email === cc_email[incc_email]
-            //   })
-            //   if (!findCc_email) {
-            //     ncc_email.push(cc_email[incc_email])
-            //   }
-            // }
-
-            // for (let iShipper = 0; iShipper < nshipper.length; iShipper++) {
-            //   //
-            //   const shipperCreate = {
-            //     event_date: getTodayNowAdd7(event_date).toDate(),
-            //     ref_document: getEventDocument?.id,
-            //     event_runnumber: {
-            //       connect: {
-            //         id: getEventDocument?.event_runnumber_id
-            //       }
-            //     },
-            //     event_doc_status: {
-            //       connect: {
-            //         id: 2
-            //       }
-            //     },
-            //     group: {
-            //       connect: {
-            //         id: nshipper[iShipper]
-            //       }
-            //     },
-            //     user_type: {
-            //       connect: {
-            //         id: 3
-            //       }
-            //     },
-            //     event_doc_master: {
-            //       connect: {
-            //         id: 3
-            //       }
-            //     },
-
-            //     longdo_dict: longdo_dict || null,
-            //     doc3_input_shipper_doc_number: doc3_input_shipper_doc_number || null,
-            //     doc3_input_shipper_doc_quality: doc3_input_shipper_doc_quality || null,
-            //     doc3_input_shipper_down_date: (doc3_input_shipper_down_date && getTodayNowAdd7(doc3_input_shipper_down_date).toDate()) || null,
-            //     doc3_input_shipper_time_event_start_date: (doc3_input_shipper_time_event_start_date && getTodayNowAdd7(doc3_input_shipper_time_event_start_date).toDate()) || null,
-            //     doc3_input_shipper_time_event_start_time: doc3_input_shipper_time_event_start_time || null,
-            //     doc3_input_shipper_time_event_end_date: (doc3_input_shipper_time_event_end_date && getTodayNowAdd7(doc3_input_shipper_time_event_end_date).toDate()) || null,
-            //     doc3_input_shipper_time_event_end_time: doc3_input_shipper_time_event_end_time || null,
-            //     doc3_input_shipper_time_event_summary: doc3_input_shipper_time_event_summary || null,
-            //     doc3_input_tso_doc_number: doc3_input_tso_doc_number || null,
-            //     doc3_input_tso_down_date: (doc3_input_tso_down_date && getTodayNowAdd7(doc3_input_tso_down_date).toDate()) || null,
-            //     doc3_input_tso_disapeared_date: (doc3_input_tso_disapeared_date && getTodayNowAdd7(doc3_input_tso_disapeared_date).toDate()) || null,
-            //     doc3_input_tso_disapeared_time: doc3_input_tso_disapeared_time || null,
-            //     doc3_input_notifyby: doc3_input_notifyby || null,
-            //     doc3_input_shipper_cpn_name: doc3_input_shipper_cpn_name || null,
-
-            //     create_date: getTodayNowAdd7().toDate(),
-            //     create_date_num: getTodayNowAdd7().unix(),
-            //     create_by_account: {
-            //       connect: {
-            //         id: Number(userId)
-            //       }
-            //     }
-            //   }
-
-            //   const createEventDocumentShipper = await prisma.event_document.create({
-            //     data: shipperCreate
-            //   })
-
-            //   if (file && file.length > 0) {
-            //     const fileData = file?.map((fileItem: any) => {
-            //       return {
-            //         url: fileItem,
-            //         event_document_id: Number(createEventDocumentShipper?.id),
-            //         create_date: getTodayNowAdd7().toDate(),
-            //         create_date_num: getTodayNowAdd7().unix(),
-            //         create_by: Number(userId)
-            //       }
-            //     })
-            //     await prisma.event_document_file.createMany({
-            //       data: fileData
-            //     })
-            //   }
-
-            //   await prisma.event_document_action.create({
-            //     data: {
-            //       event_document: {
-            //         connect: {
-            //           id: createEventDocumentShipper?.id
-            //         }
-            //       },
-            //       event_doc_status: {
-            //         connect: {
-            //           id: 2
-            //         }
-            //       },
-            //       group: {
-            //         connect: {
-            //           id: nshipper[iShipper]
-            //         }
-            //       },
-            //       user_type: {
-            //         connect: {
-            //           id: 3
-            //         }
-            //       },
-            //       event_doc_master: {
-            //         connect: {
-            //           id: 3
-            //         }
-            //       },
-            //       create_date: getTodayNowAdd7().toDate(),
-            //       create_date_num: getTodayNowAdd7().unix(),
-            //       create_by_account: {
-            //         connect: {
-            //           id: Number(userId)
-            //         }
-            //       }
-            //     }
-            //   })
-            // }
-
-            // // email_event_for_shipper
-            // let EEFS = []
-            // for (let iEEFS = 0; iEEFS < nemail_event_for_shipper.length; iEEFS++) {
-            //   EEFS.push({
-            //     event_document_id: getEventDocument?.id,
-            //     edit_email_group_for_event_id: nemail_event_for_shipper[iEEFS],
-            //     create_date: getTodayNowAdd7().toDate(),
-            //     create_date_num: getTodayNowAdd7().unix(),
-            //     create_by: Number(userId)
-            //   })
-            // }
-            // EEFS.length > 0 &&
-            //   (await prisma.event_document_email_group_for_event.createMany({
-            //     data: EEFS
-            //   }))
-
-            // // cc_email
-            // let CcEmail = []
-            // for (let iCcEmail = 0; iCcEmail < ncc_email.length; iCcEmail++) {
-            //   CcEmail.push({
-            //     event_document_id: getEventDocument?.id,
-            //     email: ncc_email[iCcEmail],
-            //     create_date: getTodayNowAdd7().toDate(),
-            //     create_date_num: getTodayNowAdd7().unix(),
-            //     create_by: Number(userId)
-            //   })
-            // }
-            // CcEmail.length > 0 &&
-            //   (await prisma.event_document_cc_email.createMany({
-            //     data: CcEmail
-            //   }))
-
             const findOnce = await this.offspecGasOnce(getEventDocument?.event_runnumber_id, userId)
 
             await prisma.event_document_log_history.create({
@@ -7066,470 +7726,10 @@ export class EventService {
               p1: getEventDocument?.event_runnumber_id
             }
           } else {
-            // const tsoCreate = {
-            //   event_date: getTodayNowAdd7(event_date).toDate(),
-            //   longdo_dict: longdo_dict || null,
-            //   event_runnumber: {
-            //     connect: {
-            //       id: getEventDocument?.event_runnumber_id
-            //     }
-            //   },
-            //   event_doc_status: {
-            //     connect: {
-            //       id: 2
-            //     }
-            //   },
-            //   group: {
-            //     connect: {
-            //       id: groupId
-            //     }
-            //   },
-            //   user_type: {
-            //     connect: {
-            //       id: userTypeId
-            //     }
-            //   },
-            //   event_doc_master: {
-            //     connect: {
-            //       id: 3
-            //     }
-            //   },
-            //   doc3_input_shipper_doc_number: doc3_input_shipper_doc_number || null,
-            //   doc3_input_shipper_doc_quality: doc3_input_shipper_doc_quality || null,
-            //   doc3_input_shipper_down_date: (doc3_input_shipper_down_date && getTodayNowAdd7(doc3_input_shipper_down_date).toDate()) || null,
-            //   doc3_input_shipper_time_event_start_date: (doc3_input_shipper_time_event_start_date && getTodayNowAdd7(doc3_input_shipper_time_event_start_date).toDate()) || null,
-            //   doc3_input_shipper_time_event_start_time: doc3_input_shipper_time_event_start_time || null,
-            //   doc3_input_shipper_time_event_end_date: (doc3_input_shipper_time_event_end_date && getTodayNowAdd7(doc3_input_shipper_time_event_end_date).toDate()) || null,
-            //   doc3_input_shipper_time_event_end_time: doc3_input_shipper_time_event_end_time || null,
-            //   doc3_input_shipper_time_event_summary: doc3_input_shipper_time_event_summary || null,
-            //   doc3_input_tso_doc_number: doc3_input_tso_doc_number || null,
-            //   doc3_input_tso_down_date: (doc3_input_tso_down_date && getTodayNowAdd7(doc3_input_tso_down_date).toDate()) || null,
-            //   doc3_input_tso_disapeared_date: (doc3_input_tso_disapeared_date && getTodayNowAdd7(doc3_input_tso_disapeared_date).toDate()) || null,
-            //   doc3_input_tso_disapeared_time: doc3_input_tso_disapeared_time || null,
-            //   doc3_input_notifyby: doc3_input_notifyby || null,
-            //   doc3_input_shipper_cpn_name: doc3_input_shipper_cpn_name || null,
-
-            //   create_date: getTodayNowAdd7().toDate(),
-            //   create_date_num: getTodayNowAdd7().unix(),
-            //   create_by_account: {
-            //     connect: {
-            //       id: Number(userId)
-            //     }
-            //   }
-            // }
-
-            // const createEventDocumentTSO = await prisma.event_document.create({
-            //   data: tsoCreate,
-            //   include: {
-            //     event_doc_status: true,
-            //     group: true,
-            //     user_type: true,
-            //     create_by_account: {
-            //       select: {
-            //         id: true,
-            //         email: true,
-            //         first_name: true,
-            //         last_name: true
-            //       }
-            //     },
-            //     update_by_account: {
-            //       select: {
-            //         id: true,
-            //         email: true,
-            //         first_name: true,
-            //         last_name: true
-            //       }
-            //     }
-            //   }
-            // })
-            // if (file && file.length > 0) {
-            //   const fileData = file?.map((fileItem: any) => {
-            //     return {
-            //       url: fileItem,
-            //       event_document_id: Number(createEventDocumentTSO?.id),
-            //       create_date: getTodayNowAdd7().toDate(),
-            //       create_date_num: getTodayNowAdd7().unix(),
-            //       create_by: Number(userId)
-            //     }
-            //   })
-            //   await prisma.event_document_file.createMany({
-            //     data: fileData
-            //   })
-            // }
-
-            // await prisma.event_document_action.create({
-            //   data: {
-            //     event_document: {
-            //       connect: {
-            //         id: createEventDocumentTSO?.id
-            //       }
-            //     },
-            //     event_doc_status: {
-            //       connect: {
-            //         id: 2
-            //       }
-            //     },
-            //     group: {
-            //       connect: {
-            //         id: groupId
-            //       }
-            //     },
-            //     user_type: {
-            //       connect: {
-            //         id: userTypeId
-            //       }
-            //     },
-            //     event_doc_master: {
-            //       connect: {
-            //         id: 3
-            //       }
-            //     },
-            //     create_date: getTodayNowAdd7().toDate(),
-            //     create_date_num: getTodayNowAdd7().unix(),
-            //     create_by_account: {
-            //       connect: {
-            //         id: Number(userId)
-            //       }
-            //     }
-            //   }
-            // })
-
-            // // --- up shipper
-
-            // const updateEventDocument = await prisma.event_document.update({
-            //   where: {
-            //     id: getEventDocument?.id ?? -1
-            //   },
-            //   data: {
-            //     ref_document: createEventDocumentTSO?.id,
-            //     event_doc_status_id: 2,
-            //     update_date: getTodayNowAdd7().toDate(),
-            //     update_date_num: getTodayNowAdd7().unix(),
-            //     update_by: Number(userId),
-            //     doc3_input_shipper_doc_number: doc3_input_shipper_doc_number || null,
-            //     doc3_input_shipper_doc_quality: doc3_input_shipper_doc_quality || null,
-            //     doc3_input_shipper_down_date: (doc3_input_shipper_down_date && getTodayNowAdd7(doc3_input_shipper_down_date).toDate()) || null,
-            //     doc3_input_shipper_time_event_start_date: (doc3_input_shipper_time_event_start_date && getTodayNowAdd7(doc3_input_shipper_time_event_start_date).toDate()) || null,
-            //     doc3_input_shipper_time_event_start_time: doc3_input_shipper_time_event_start_time || null,
-            //     doc3_input_shipper_time_event_end_date: (doc3_input_shipper_time_event_end_date && getTodayNowAdd7(doc3_input_shipper_time_event_end_date).toDate()) || null,
-            //     doc3_input_shipper_time_event_end_time: doc3_input_shipper_time_event_end_time || null,
-            //     doc3_input_shipper_time_event_summary: doc3_input_shipper_time_event_summary || null,
-            //     doc3_input_tso_doc_number: doc3_input_tso_doc_number || null,
-            //     doc3_input_tso_down_date: (doc3_input_tso_down_date && getTodayNowAdd7(doc3_input_tso_down_date).toDate()) || null,
-            //     doc3_input_tso_disapeared_date: (doc3_input_tso_disapeared_date && getTodayNowAdd7(doc3_input_tso_disapeared_date).toDate()) || null,
-            //     doc3_input_tso_disapeared_time: doc3_input_tso_disapeared_time || null,
-            //     event_date: getTodayNowAdd7(event_date).toDate(),
-            //     longdo_dict: longdo_dict || null,
-            //     doc3_input_notifyby: doc3_input_notifyby || null,
-            //     doc3_input_shipper_cpn_name: doc3_input_shipper_cpn_name || null
-            //   }
-            // })
-
-            // if (file && file.length > 0) {
-            //   const fileData = file?.map((fileItem: any) => {
-            //     return {
-            //       url: fileItem,
-            //       event_document_id: Number(getEventDocument?.id),
-            //       create_date: getTodayNowAdd7().toDate(),
-            //       create_date_num: getTodayNowAdd7().unix(),
-            //       create_by: Number(userId)
-            //     }
-            //   })
-            //   await prisma.event_document_file.createMany({
-            //     data: fileData
-            //   })
-            // }
-            // const findOnceShipper = await this.offspecGasOnce(getEventDocument?.event_runnumber_id, getEventDocument?.create_by)
-
-            // await prisma.event_document_log_history.create({
-            //   data: {
-            //     temp: JSON.stringify(findOnceShipper),
-            //     group: {
-            //       connect: {
-            //         id: findOnceShipper?.group_id
-            //       }
-            //     },
-            //     user_type: {
-            //       connect: {
-            //         id: findOnceShipper?.user_type_id
-            //       }
-            //     },
-            //     event_document: {
-            //       connect: {
-            //         id: createEventDocumentTSO?.id
-            //       }
-            //     },
-            //     create_date: getTodayNowAdd7().toDate(),
-            //     create_date_num: getTodayNowAdd7().unix(),
-            //     create_by_account: {
-            //       connect: {
-            //         id: Number(userId)
-            //       }
-            //     }
-            //   }
-            // })
-
-            // //
-            // getEventDocument = await prisma.event_document.findFirst({
-            //   where: {
-            //     id: Number(createEventDocumentTSO?.id)
-            //   },
-            //   include: {
-            //     event_runnumber: {
-            //       include: {
-            //         event_document: true
-            //       }
-            //     },
-            //     event_document_email_group_for_event: {
-            //       include: {
-            //         edit_email_group_for_event: true
-            //       }
-            //     },
-            //     event_document_cc_email: true,
-            //     group: true,
-            //     user_type: true,
-
-            //     create_by_account: {
-            //       select: {
-            //         id: true,
-            //         email: true,
-            //         first_name: true,
-            //         last_name: true
-            //       }
-            //     },
-            //     update_by_account: {
-            //       select: {
-            //         id: true,
-            //         email: true,
-            //         first_name: true,
-            //         last_name: true
-            //       }
-            //     }
-            //   }
-            // })
-
-            // let nshipper = []
-            // for (let inshipper = 0; inshipper < shipper?.length; inshipper++) {
-            //   const findShipper = getEventDocument?.event_runnumber?.event_document?.find((f: any) => {
-            //     return f?.group_id === shipper[inshipper] && f?.event_doc_master_id === 3
-            //   })
-            //   if (!findShipper) {
-            //     nshipper.push(shipper[inshipper])
-            //   }
-            // }
-            // let nemail_event_for_shipper = []
-            // for (let inemail_event_for_shipper = 0; inemail_event_for_shipper < email_event_for_shipper?.length; inemail_event_for_shipper++) {
-            //   const findEmail_event_for_shipper = getEventDocument?.event_document_email_group_for_event?.find((f: any) => {
-            //     return f?.edit_email_group_for_event?.id === email_event_for_shipper[inemail_event_for_shipper]
-            //   })
-            //   if (!findEmail_event_for_shipper) {
-            //     nemail_event_for_shipper.push(email_event_for_shipper[inemail_event_for_shipper])
-            //   }
-            // }
-
-            // let ncc_email = []
-            // for (let incc_email = 0; incc_email < cc_email?.length; incc_email++) {
-            //   const findCc_email = getEventDocument?.event_document_cc_email?.find((f: any) => {
-            //     return f?.email === cc_email[incc_email]
-            //   })
-            //   if (!findCc_email) {
-            //     ncc_email.push(cc_email[incc_email])
-            //   }
-            // }
-
-            // // shipper multi create
-            // for (let iShipper = 0; iShipper < nshipper.length; iShipper++) {
-            //   //
-            //   const shipperCreate = {
-            //     event_date: getTodayNowAdd7(event_date).toDate(),
-            //     ref_document: getEventDocument?.id,
-            //     event_runnumber: {
-            //       connect: {
-            //         id: getEventDocument?.event_runnumber_id
-            //       }
-            //     },
-            //     event_doc_status: {
-            //       connect: {
-            //         id: 2
-            //       }
-            //     },
-            //     group: {
-            //       connect: {
-            //         id: nshipper[iShipper]
-            //       }
-            //     },
-            //     user_type: {
-            //       connect: {
-            //         id: 3
-            //       }
-            //     },
-            //     event_doc_master: {
-            //       connect: {
-            //         id: 3
-            //       }
-            //     },
-
-            //     longdo_dict: longdo_dict || null,
-            //     doc3_input_shipper_doc_number: doc3_input_shipper_doc_number || null,
-            //     doc3_input_shipper_doc_quality: doc3_input_shipper_doc_quality || null,
-            //     doc3_input_shipper_down_date: (doc3_input_shipper_down_date && getTodayNowAdd7(doc3_input_shipper_down_date).toDate()) || null,
-            //     doc3_input_shipper_time_event_start_date: (doc3_input_shipper_time_event_start_date && getTodayNowAdd7(doc3_input_shipper_time_event_start_date).toDate()) || null,
-            //     doc3_input_shipper_time_event_start_time: doc3_input_shipper_time_event_start_time || null,
-            //     doc3_input_shipper_time_event_end_date: (doc3_input_shipper_time_event_end_date && getTodayNowAdd7(doc3_input_shipper_time_event_end_date).toDate()) || null,
-            //     doc3_input_shipper_time_event_end_time: doc3_input_shipper_time_event_end_time || null,
-            //     doc3_input_shipper_time_event_summary: doc3_input_shipper_time_event_summary || null,
-            //     doc3_input_tso_doc_number: doc3_input_tso_doc_number || null,
-            //     doc3_input_tso_down_date: (doc3_input_tso_down_date && getTodayNowAdd7(doc3_input_tso_down_date).toDate()) || null,
-            //     doc3_input_tso_disapeared_date: (doc3_input_tso_disapeared_date && getTodayNowAdd7(doc3_input_tso_disapeared_date).toDate()) || null,
-            //     doc3_input_tso_disapeared_time: doc3_input_tso_disapeared_time || null,
-            //     doc3_input_notifyby: doc3_input_notifyby || null,
-            //     doc3_input_shipper_cpn_name: doc3_input_shipper_cpn_name || null,
-
-            //     create_date: getTodayNowAdd7().toDate(),
-            //     create_date_num: getTodayNowAdd7().unix(),
-            //     create_by_account: {
-            //       connect: {
-            //         id: Number(userId)
-            //       }
-            //     }
-            //   }
-
-            //   const createEventDocumentShipper = await prisma.event_document.create({
-            //     data: shipperCreate
-            //   })
-
-            //   if (file && file.length > 0) {
-            //     const fileData = file?.map((fileItem: any) => {
-            //       return {
-            //         url: fileItem,
-            //         event_document_id: Number(createEventDocumentShipper?.id),
-            //         create_date: getTodayNowAdd7().toDate(),
-            //         create_date_num: getTodayNowAdd7().unix(),
-            //         create_by: Number(userId)
-            //       }
-            //     })
-            //     await prisma.event_document_file.createMany({
-            //       data: fileData
-            //     })
-            //   }
-
-            //   await prisma.event_document_action.create({
-            //     data: {
-            //       event_document: {
-            //         connect: {
-            //           id: createEventDocumentShipper?.id
-            //         }
-            //       },
-            //       event_doc_status: {
-            //         connect: {
-            //           id: 2
-            //         }
-            //       },
-            //       group: {
-            //         connect: {
-            //           id: nshipper[iShipper]
-            //         }
-            //       },
-            //       user_type: {
-            //         connect: {
-            //           id: 3
-            //         }
-            //       },
-            //       event_doc_master: {
-            //         connect: {
-            //           id: 3
-            //         }
-            //       },
-            //       create_date: getTodayNowAdd7().toDate(),
-            //       create_date_num: getTodayNowAdd7().unix(),
-            //       create_by_account: {
-            //         connect: {
-            //           id: Number(userId)
-            //         }
-            //       }
-            //     }
-            //   })
-            // }
-
-            // // email_event_for_shipper
-            // let EEFS = []
-            // for (let iEEFS = 0; iEEFS < nemail_event_for_shipper.length; iEEFS++) {
-            //   EEFS.push({
-            //     event_document_id: getEventDocument?.id,
-            //     edit_email_group_for_event_id: nemail_event_for_shipper[iEEFS],
-            //     create_date: getTodayNowAdd7().toDate(),
-            //     create_date_num: getTodayNowAdd7().unix(),
-            //     create_by: Number(userId)
-            //   })
-            // }
-            // EEFS.length > 0 &&
-            //   (await prisma.event_document_email_group_for_event.createMany({
-            //     data: EEFS
-            //   }))
-
-            // // cc_email
-            // let CcEmail = []
-            // for (let iCcEmail = 0; iCcEmail < ncc_email.length; iCcEmail++) {
-            //   CcEmail.push({
-            //     event_document_id: getEventDocument?.id,
-            //     email: ncc_email[iCcEmail],
-            //     create_date: getTodayNowAdd7().toDate(),
-            //     create_date_num: getTodayNowAdd7().unix(),
-            //     create_by: Number(userId)
-            //   })
-            // }
-            // CcEmail.length > 0 &&
-            //   (await prisma.event_document_cc_email.createMany({
-            //     data: CcEmail
-            //   }))
-
-            // const findOnce = await this.offspecGasOnce(getEventDocument?.event_runnumber_id, userId)
-
-            // await prisma.event_document_log_history.create({
-            //   data: {
-            //     temp: JSON.stringify(findOnce),
-            //     group: {
-            //       connect: {
-            //         id: findOnce?.group_id
-            //       }
-            //     },
-            //     user_type: {
-            //       connect: {
-            //         id: findOnce?.user_type_id
-            //       }
-            //     },
-            //     event_document: {
-            //       connect: {
-            //         id: getEventDocument?.id
-            //       }
-            //     },
-            //     create_date: getTodayNowAdd7().toDate(),
-            //     create_date_num: getTodayNowAdd7().unix(),
-            //     create_by_account: {
-            //       connect: {
-            //         id: Number(userId)
-            //       }
-            //     }
-            //   }
-            // })
-
-            // let emailUse = {
-            //   shipper: nshipper,
-            //   emailGroup: nemail_event_for_shipper,
-            //   ccEmail: ncc_email
-            // }
-
-            // return {
-            //   findOnce,
-            //   emailUse,
-            //   p1: getEventDocument?.event_runnumber_id
-            // }
-
-            // -------
 
             const useCreate = {
               doc3_input_shipper_doc_number: doc3_input_shipper_doc_number || null,
-              doc3_input_shipper_doc_quality: doc3_input_shipper_doc_quality || null,
+              doc3_input_shipper_doc_quality: docQuality,
               doc3_input_shipper_down_date: (doc3_input_shipper_down_date && getTodayNowAdd7(doc3_input_shipper_down_date).toDate()) || null,
               doc3_input_shipper_time_event_start_date: (doc3_input_shipper_time_event_start_date && getTodayNowAdd7(doc3_input_shipper_time_event_start_date).toDate()) || null,
               doc3_input_shipper_time_event_start_time: doc3_input_shipper_time_event_start_time || null,
@@ -7626,7 +7826,7 @@ export class EventService {
               }
             })
 
-            if(!getEventDocument?.event_document_action?.some(f => f?.event_doc_status_id == event_doc_status_id && (f?.user_type_id == 1 || f?.user_type_id == 2))){
+            if (!getEventDocument?.event_document_action?.some((f) => f?.event_doc_status_id == event_doc_status_id && (f?.user_type_id == 1 || f?.user_type_id == 2))) {
               try {
                 await prisma.event_document_action.create({
                   data: {
@@ -7683,7 +7883,7 @@ export class EventService {
               }
             })
             for (let iShipper = 0; iShipper < shipper.length; iShipper++) {
-              const shipperUserTypeId = groupList.find(group => group.id == shipper[iShipper])?.user_type_id
+              const shipperUserTypeId = groupList.find((group) => group.id == shipper[iShipper])?.user_type_id
               //
               const shipperCreate = {
                 document_code: contractCodeCount + (iShipper + 1),
@@ -7697,7 +7897,7 @@ export class EventService {
                 },
                 event_doc_status: {
                   connect: {
-                    id: 2
+                    id: event_doc_status_id || 2
                   }
                 },
                 group: {
@@ -7718,7 +7918,7 @@ export class EventService {
 
                 longdo_dict: longdo_dict || null,
                 doc3_input_shipper_doc_number: doc3_input_shipper_doc_number || null,
-                doc3_input_shipper_doc_quality: doc3_input_shipper_doc_quality || null,
+                doc3_input_shipper_doc_quality: docQuality,
                 doc3_input_shipper_down_date: (doc3_input_shipper_down_date && getTodayNowAdd7(doc3_input_shipper_down_date).toDate()) || null,
                 doc3_input_shipper_time_event_start_date: (doc3_input_shipper_time_event_start_date && getTodayNowAdd7(doc3_input_shipper_time_event_start_date).toDate()) || null,
                 doc3_input_shipper_time_event_start_time: doc3_input_shipper_time_event_start_time || null,
@@ -7769,7 +7969,7 @@ export class EventService {
                   },
                   event_doc_status: {
                     connect: {
-                      id: 2
+                      id: event_doc_status_id || 2
                     }
                   },
                   group: {
@@ -7779,7 +7979,7 @@ export class EventService {
                   },
                   user_type: {
                     connect: {
-                      id: shipperUserTypeId || 3
+                      id: userTypeId //shipperUserTypeId || 3
                     }
                   },
                   event_doc_master: {
@@ -7893,7 +8093,7 @@ export class EventService {
 
           const useCreate = {
             doc3_input_shipper_doc_number: doc3_input_shipper_doc_number || null,
-            doc3_input_shipper_doc_quality: doc3_input_shipper_doc_quality || null,
+            doc3_input_shipper_doc_quality: docQuality,
             doc3_input_shipper_down_date: (doc3_input_shipper_down_date && getTodayNowAdd7(doc3_input_shipper_down_date).toDate()) || null,
             doc3_input_shipper_time_event_start_date: (doc3_input_shipper_time_event_start_date && getTodayNowAdd7(doc3_input_shipper_time_event_start_date).toDate()) || null,
             doc3_input_shipper_time_event_start_time: doc3_input_shipper_time_event_start_time || null,
@@ -8004,8 +8204,7 @@ export class EventService {
             }
           }
 
-          
-          if(event_doc_status_id == 2 && (userTypeId == 1 || userTypeId == 2) && !getEventDocument?.event_document_action?.some(f => f?.event_doc_status_id == event_doc_status_id && (f?.user_type_id == 1 || f?.user_type_id == 2))){
+          if (event_doc_status_id == 2 && (userTypeId == 1 || userTypeId == 2) && !getEventDocument?.event_document_action?.some((f) => f?.event_doc_status_id == event_doc_status_id && (f?.user_type_id == 1 || f?.user_type_id == 2))) {
             try {
               await prisma.event_document_action.create({
                 data: {
@@ -8043,8 +8242,145 @@ export class EventService {
                   }
                 }
               })
+
+              const childDocList = await prisma.event_document.findMany({
+                where: {
+                  ref_document: getEventDocument?.id ?? -1,
+                },
+                select: {
+                  id: true,
+                  group_id: true,
+                  user_type_id: true,
+                  doc3_input_shipper_doc_quality: true
+                }
+              })
+              const toAcknowledgeList = childDocList.filter(f => f.doc3_input_shipper_doc_quality == '1' && (f.user_type_id == 3 || f.user_type_id == 4))
+              const toSubmitList = childDocList.filter(f => !toAcknowledgeList.some(f2 => f2.id == f.id))
+              try {
+                await Promise.all([
+                  prisma.event_document.updateMany({
+                    where: {
+                      id: {
+                        in: toSubmitList.map(f => f.id)
+                      }
+                    },
+                    data: {
+                      event_doc_status_id: event_doc_status_id,
+                      update_date: getTodayNowAdd7().toDate(),
+                      update_date_num: getTodayNowAdd7().unix(),
+                      update_by: Number(userId)
+                    }
+                  }),
+                  prisma.event_document.updateMany({
+                    where: {
+                      id: {
+                        in: toAcknowledgeList.map((f:any) => f?.id)
+                      }
+                    },
+                    data: {
+                      event_doc_status_id: 5,
+                      update_date: getTodayNowAdd7().toDate(),
+                      update_date_num: getTodayNowAdd7().unix(),
+                      update_by: Number(userId)
+                    }
+                  }),
+                  ...(toSubmitList.length
+                    ? [
+                        prisma.event_document_action.createMany({
+                          data: toSubmitList.map(f => ({
+                            event_document_id: f.id,
+                            event_doc_status_id: event_doc_status_id,
+                            group_id: f.group_id,
+                            user_type_id: userTypeId, //f.user_type_id,
+                            event_doc_master_id: 3,
+                            create_date: getTodayNowAdd7().toDate(),
+                            create_date_num: getTodayNowAdd7().unix(),
+                            create_by: Number(userId)
+                          }))
+                        })
+                      ]
+                    : []),
+                    ...(toAcknowledgeList.length
+                      ? [
+                          prisma.event_document_action.createMany({
+                            data: toAcknowledgeList.map(f => ({
+                              event_document_id: f.id,
+                              event_doc_status_id: 5,
+                              group_id: f.group_id,
+                              user_type_id: userTypeId, //f.user_type_id,
+                              event_doc_master_id: 3,
+                              create_date: getTodayNowAdd7().toDate(),
+                              create_date_num: getTodayNowAdd7().unix(),
+                              create_by: Number(userId)
+                            }))
+                          })
+                        ]
+                      : []),
+                ])
+              } catch (error) {
+                console.log('Fail to create child event_document_action', error)
+              }
             } catch (error) {
               console.log('Fail to create tso first submit action', error)
+            }
+          }
+
+          if(
+            event_doc_status_id == 5 &&
+            (userTypeId == 1 || userTypeId == 2) &&
+            !getEventDocument.event_document_action.some(action => action.event_doc_status_id == 5 && (action.user_type_id == 1 || action.user_type_id == 2))
+          ) {
+            try {
+              const toAcknowledgeList = await prisma.event_document.findMany({
+                where: {
+                  ref_document: getEventDocument?.id ?? -1,
+                  doc3_input_shipper_doc_quality: '1',
+                  user_type_id: {
+                    in: [3, 4]
+                  }
+                },
+                select: {
+                  id: true,
+                  group_id: true,
+                  user_type_id: true
+                }
+              })
+              await Promise.all([
+                prisma.event_document.updateMany({
+                  where: {
+                    id: {
+                      in: toAcknowledgeList.map((f:any) => f?.id)
+                    }
+                  },
+                  data: {
+                    event_doc_status_id: event_doc_status_id,
+                    update_date: getTodayNowAdd7().toDate(),
+                    update_date_num: getTodayNowAdd7().unix(),
+                    update_by: Number(userId)
+                  }
+                }),
+                prisma.event_document_action.createMany({
+                  data: [
+                    {
+                      id: getEventDocument?.id ?? -1,
+                      group_id: group?.id,
+                      user_type_id: userTypeId
+                    },
+                    ...toAcknowledgeList
+                  ].map(f => ({
+                    event_document_id: f.id,
+                    event_doc_status_id: event_doc_status_id,
+                    group_id: f.group_id,
+                    user_type_id: userTypeId, //f.user_type_id,
+                    event_doc_master_id: 3,
+                    create_date: getTodayNowAdd7().toDate(),
+                    create_date_num: getTodayNowAdd7().unix(),
+                    create_by: Number(userId)
+                  }))
+                }),
+              ])
+            } catch (error) {
+              console.log('Fail to create acknowledge event_document_action', error)
             }
           }
           // shipper multi create
@@ -8060,7 +8396,7 @@ export class EventService {
             }
           })
           for (let iShipper = 0; iShipper < nshipper.length; iShipper++) {
-            const shipperUserTypeId = groupList.find(group => group.id == nshipper[iShipper])?.user_type_id
+            const shipperUserTypeId = groupList.find((group) => group.id == nshipper[iShipper])?.user_type_id
             //
             const shipperCreate = {
               event_date: getTodayNowAdd7(event_date).toDate(),
@@ -8072,7 +8408,7 @@ export class EventService {
               },
               event_doc_status: {
                 connect: {
-                  id: 2
+                  id: event_doc_status_id || 2
                 }
               },
               group: {
@@ -8093,7 +8429,7 @@ export class EventService {
 
               longdo_dict: longdo_dict || null,
               doc3_input_shipper_doc_number: doc3_input_shipper_doc_number || null,
-              doc3_input_shipper_doc_quality: doc3_input_shipper_doc_quality || null,
+              doc3_input_shipper_doc_quality: docQuality,
               doc3_input_shipper_down_date: (doc3_input_shipper_down_date && getTodayNowAdd7(doc3_input_shipper_down_date).toDate()) || null,
               doc3_input_shipper_time_event_start_date: (doc3_input_shipper_time_event_start_date && getTodayNowAdd7(doc3_input_shipper_time_event_start_date).toDate()) || null,
               doc3_input_shipper_time_event_start_time: doc3_input_shipper_time_event_start_time || null,
@@ -8144,7 +8480,7 @@ export class EventService {
                 },
                 event_doc_status: {
                   connect: {
-                    id: 2
+                    id: event_doc_status_id || 2
                   }
                 },
                 group: {
@@ -8154,7 +8490,7 @@ export class EventService {
                 },
                 user_type: {
                   connect: {
-                    id: shipperUserTypeId || 3
+                    id: userTypeId //shipperUserTypeId || 3
                   }
                 },
                 event_doc_master: {
@@ -8172,7 +8508,7 @@ export class EventService {
               }
             })
           }
-          if(event_doc_status_id == 5 && getEventDocument?.event_doc_status_id != 5){
+          if (event_doc_status_id == 5 && getEventDocument?.event_doc_status_id != 5) {
             try {
               await prisma.event_document_action.create({
                 data: {
@@ -8297,6 +8633,7 @@ export class EventService {
     )
     const newfindOnce = await this.offspecGasOnce(result?.p1, userId, undefined, userTypeId)
 
+    if(event_doc_status_id != 1){
     await this.sendEmailCondition(
       result?.emailUse,
       newfindOnce,
@@ -8304,9 +8641,10 @@ export class EventService {
       payload,
       3,
       userId,
-      (userTypeId != 1 && userTypeId != 2) ? true : false,
+      userTypeId != 1 && userTypeId != 2 ? true : false,
       userTypeId
     )
+    }
 
     return result?.findOnce
   }
@@ -8348,23 +8686,190 @@ export class EventService {
 
     const userTypeId = group?.user_type?.id
     const groupId = group?.id
-    const isShipper = (userTypeId !== 1 && userTypeId !== 2)
+    const isShipper = userTypeId !== 1 && userTypeId !== 2
 
     const isHaveShipperDoc = await this.prisma.event_document.count({
       where: {
         event_runnumber_id: Number(id),
         event_doc_master_id: 3,
-        event_doc_status_id : {
+        event_doc_status_id: {
           not: 1
         },
         user_type_id: {
-          in: [3,4]
+          in: [3, 4]
         }
       }
-    });
+    })
 
+    // include ที่ใช้ดึงเอกสาร Doc 3 พร้อม relations ที่หน้าจอ/PDF ต้องใช้
+    // ฝั่ง TSO จะ include เอกสารลูกของ shipper ใน runnumber ด้วย
+    const include = {
+      event_runnumber: {
+        include: {
+          event_status: true,
+          group: true,
+          user_type: true,
+          ...(!isShipper ? {
+            event_document: {
+              include: {
+                event_doc_status: true,
+                group: true,
+                user_type: true
+              },
+              where: {
+                user_type_id: {
+                  in: [3, 4]
+                },
+                event_doc_master_id: 3
+              }
+            }
+          } : {}),
+          create_by_account: {
+            select: {
+              id: true,
+              email: true,
+              first_name: true,
+              last_name: true,
+              signature_base_64: true
+            }
+          },
+          update_by_account: {
+            select: {
+              id: true,
+              email: true,
+              first_name: true,
+              last_name: true,
+              signature_base_64: true
+            }
+          }
+        }
+      },
+      event_doc_master: true,
+      event_doc_status: true,
+      event_document_cc_email: true,
+      group: true,
+      user_type: true,
+      event_document_email_group_for_event: {
+        include: {
+          edit_email_group_for_event: true
+        }
+      },
+      create_by_account: {
+        select: {
+          id: true,
+          email: true,
+          first_name: true,
+          last_name: true,
+          signature_base_64: true,
+          account_manage: {
+            include: {
+              division: true,
+              group: true
+            }
+          }
+        }
+      },
+      update_by_account: {
+        select: {
+          id: true,
+          email: true,
+          first_name: true,
+          last_name: true,
+          signature_base_64: true,
+          account_manage: true
+        }
+      },
+      event_document_file: {
+        include: {
+          create_by_account: {
+            select: {
+              id: true,
+              account_manage: {
+                select: {
+                  user_type_id: true
+                }
+              },
+              email: true,
+              first_name: true,
+              last_name: true
+            }
+          },
+          update_by_account: {
+            select: {
+              id: true,
+              email: true,
+              first_name: true,
+              last_name: true
+            }
+          }
+        },
+        orderBy: {
+          id: 'desc'
+        }
+      },
+      event_document_file_pdf: {
+        include: {
+          create_by_account: {
+            select: {
+              id: true,
+              email: true,
+              first_name: true,
+              last_name: true
+            }
+          },
+          update_by_account: {
+            select: {
+              id: true,
+              email: true,
+              first_name: true,
+              last_name: true
+            }
+          }
+        }
+      },
+      event_document_action: {
+        include: {
+          event_doc_master: true,
+          event_doc_status: true,
+          group: true,
+          user_type: true,
+          create_by_account: {
+            select: {
+              id: true,
+              email: true,
+              first_name: true,
+              last_name: true,
+              account_manage: {
+                include: {
+                  group: true
+                }
+              },
+              signature: true,
+              signature_base_64: true
+            }
+          },
+          update_by_account: {
+            select: {
+              id: true,
+              email: true,
+              first_name: true,
+              last_name: true,
+              signature: true,
+              signature_base_64: true
+            }
+          }
+        },
+        orderBy: {
+          id: 'desc'
+        }
+      }
+    } satisfies Prisma.event_documentInclude
+
+    // เลือกเอกสารเริ่มต้น:
+    // - shipper ที่มีเอกสารของตัวเองแล้ว → ดึงเอกสารตาม group_id
+    // - นอกนั้น → ดึงเอกสารหลัก (ref_document = null)
     const result =
-        isShipper && isHaveShipperDoc
+      isShipper && isHaveShipperDoc
         ? await this.prisma.event_document.findFirst({
             where: {
               event_runnumber_id: Number(id),
@@ -8374,135 +8879,7 @@ export class EventService {
               // },
               group_id: Number(groupId)
             },
-            include: {
-              event_runnumber: {
-                include: {
-                  event_status: true,
-                  group: true,
-                  user_type: true,
-                  create_by_account: {
-                    select: {
-                      id: true,
-                      email: true,
-                      first_name: true,
-                      last_name: true,
-                      signature_base_64: true
-                    }
-                  },
-                  update_by_account: {
-                    select: {
-                      id: true,
-                      email: true,
-                      first_name: true,
-                      last_name: true,
-                      signature_base_64: true
-                    }
-                  }
-                }
-              },
-              event_doc_master: true,
-              event_doc_status: true,
-              group: true,
-              user_type: true,
-              create_by_account: {
-                select: {
-                  id: true,
-                  email: true,
-                  first_name: true,
-                  last_name: true,
-                  signature_base_64: true,
-                  account_manage: {
-                    include: {
-                      division: true,
-                      group: true
-                    }
-                  }
-                }
-              },
-              update_by_account: {
-                select: {
-                  id: true,
-                  email: true,
-                  first_name: true,
-                  last_name: true,
-                  signature_base_64: true
-                }
-              },
-              event_document_file: {
-                include: {
-                  create_by_account: {
-                    select: {
-                      id: true,
-                      email: true,
-                      first_name: true,
-                      last_name: true
-                    }
-                  },
-                  update_by_account: {
-                    select: {
-                      id: true,
-                      email: true,
-                      first_name: true,
-                      last_name: true
-                    }
-                  }
-                },
-                orderBy: {
-                  id: 'desc'
-                }
-              },
-              event_document_file_pdf: {
-                include: {
-                  create_by_account: {
-                    select: {
-                      id: true,
-                      email: true,
-                      first_name: true,
-                      last_name: true
-                    }
-                  },
-                  update_by_account: {
-                    select: {
-                      id: true,
-                      email: true,
-                      first_name: true,
-                      last_name: true
-                    }
-                  }
-                }
-              },
-              event_document_action: {
-                include: {
-                  event_doc_master: true,
-                  event_doc_status: true,
-                  group: true,
-                  user_type: true,
-                  create_by_account: {
-                    select: {
-                      id: true,
-                      email: true,
-                      first_name: true,
-                      last_name: true,
-                      signature: true,
-                      signature_base_64: true
-                    }
-                  },
-                  update_by_account: {
-                    select: {
-                      id: true,
-                      email: true,
-                      first_name: true,
-                      last_name: true,
-                      signature: true,
-                      signature_base_64: true
-                    }
-                  }
-                },
-                orderBy: {
-                  id: 'desc'
-                }
-              }
-            }
+            include: include
           })
         : await this.prisma.event_document.findFirst({
             where: {
@@ -8510,53 +8887,48 @@ export class EventService {
               event_doc_master_id: 3,
               ref_document: null
             },
+            include: include
+          })
+    // กรณีเปิดเอกสารลูก (มี ref_document): รวม/แทนที่ action จากเอกสารหลักตามสถานะ
+    if(result?.ref_document){
+      const mainDoc = await this.prisma.event_document.findFirst({
+        where: {
+          id: result.ref_document
+        },
+        select: {
+          event_doc_status_id: true,
+          event_document_file: {
             include: {
-              event_runnumber: {
-                include: {
-                  group: true,
-                  user_type: true,
-                  create_by_account: {
+              create_by_account: {
+                select: {
+                  id: true,
+                  account_manage: {
                     select: {
-                      id: true,
-                      email: true,
-                      first_name: true,
-                      last_name: true,
-                      signature_base_64: true
+                      user_type_id: true
                     }
                   },
-                  update_by_account: {
-                    select: {
-                      id: true,
-                      email: true,
-                      first_name: true,
-                      last_name: true,
-                      signature_base_64: true
-                    }
-                  },
-                  event_status: true,
-                  event_document: {
-                    include: {
-                      event_doc_status: true,
-                      group: true,
-                      user_type: true
-                    },
-                    where: {
-                      user_type_id: {
-                        in: [3,4]
-                      },
-                      event_doc_master_id: 3
-                    }
-                  }
+                  email: true,
+                  first_name: true,
+                  last_name: true
                 }
               },
+              update_by_account: {
+                select: {
+                  id: true,
+                  email: true,
+                  first_name: true,
+                  last_name: true
+                }
+              }
+            },
+            orderBy: {
+              id: 'desc'
+            }
+          },
+          event_document_action: {
+            include: {
               event_doc_master: true,
               event_doc_status: true,
-              event_document_cc_email: true,
-              event_document_email_group_for_event: {
-                include: {
-                  edit_email_group_for_event: true
-                }
-              },
               group: true,
               user_type: true,
               create_by_account: {
@@ -8565,13 +8937,13 @@ export class EventService {
                   email: true,
                   first_name: true,
                   last_name: true,
-                  signature_base_64: true,
                   account_manage: {
                     include: {
-                      division: true,
                       group: true
                     }
-                  }
+                  },
+                  signature: true,
+                  signature_base_64: true
                 }
               },
               update_by_account: {
@@ -8580,86 +8952,94 @@ export class EventService {
                   email: true,
                   first_name: true,
                   last_name: true,
-                  signature_base_64: true,
-                  account_manage: true
-                }
-              },
-              event_document_file: {
-                include: {
-                  create_by_account: {
-                    select: {
-                      id: true,
-                      email: true,
-                      first_name: true,
-                      last_name: true
-                    }
-                  },
-                  update_by_account: {
-                    select: {
-                      id: true,
-                      email: true,
-                      first_name: true,
-                      last_name: true
-                    }
-                  }
-                },
-                orderBy: {
-                  id: 'desc'
-                }
-              },
-              event_document_file_pdf: {
-                include: {
-                  create_by_account: {
-                    select: {
-                      id: true,
-                      email: true,
-                      first_name: true,
-                      last_name: true
-                    }
-                  },
-                  update_by_account: {
-                    select: {
-                      id: true,
-                      email: true,
-                      first_name: true,
-                      last_name: true
-                    }
-                  }
-                }
-              },
-              event_document_action: {
-                include: {
-                  event_doc_master: true,
-                  event_doc_status: true,
-                  group: true,
-                  user_type: true,
-                  create_by_account: {
-                    select: {
-                      id: true,
-                      email: true,
-                      first_name: true,
-                      last_name: true,
-                      signature: true,
-                      signature_base_64: true
-                    }
-                  },
-                  update_by_account: {
-                    select: {
-                      id: true,
-                      email: true,
-                      first_name: true,
-                      last_name: true,
-                      signature: true,
-                      signature_base_64: true
-                    }
-                  }
-                },
-                orderBy: {
-                  id: 'desc'
+                  signature: true,
+                  signature_base_64: true
                 }
               }
+            },
+            orderBy: {
+              id: 'desc'
             }
-          })
+          }
+        }
+      })
+
+      // เอกสารหลักมี action ที่ไม่ใช่ draft แล้ว
+      if(mainDoc?.event_document_action?.some(action => action.event_doc_status_id != 1)){
+        // เอกสารลูกยังเป็น draft ทั้งหมด → ใช้ status/action ของเอกสารหลักแทน
+        if(result.event_document_action.every(action => action.event_doc_status_id == 1)){
+          result.event_doc_status_id = mainDoc.event_doc_status_id
+          result.event_document_action = mainDoc.event_document_action
+        }
+        // เอกสารลูก submit แล้วแต่ยังไม่มี acknowledge → รวม action จากเอกสารหลักเข้าไปด้วย
+        else if(result.event_document_action.some(action => action.event_doc_status_id == 2) && !result.event_document_action.some(action => action.event_doc_status_id == 5)){
+          result.event_document_action = [...result.event_document_action, ...mainDoc.event_document_action].sort((a, b) => b.id - a.id)
+        }
+      }
+
+      // รวมไฟล์แนบของเอกสารลูกกับเอกสารหลัก แล้วเรียง id ใหม่→เก่า
+      result.event_document_file = [...result.event_document_file, ...mainDoc.event_document_file].sort((a, b) => b.id - a.id)
+    }
+    else {
+      // กรณีเปิดเอกสารหลัก: ดึงเอกสารลูกของ group นี้มาประกอบข้อมูล/action
+      const childDoc = await this.prisma.event_document.findMany({
+        where: {
+          ref_document: result.id,
+          group_id: Number(groupId)
+        },
+        include: include
+      })
+      
+
+      // shipper เห็นว่า TSO submit แล้ว → ถ้ามีเอกสาร quality '2' ที่ยังไม่ acknowledge ให้คืนเอกสารนั้นแทน
+      if(isShipper && result.event_document_action.some(action => action.event_doc_status_id == 2 && (action.user_type_id == 1 || action.user_type_id == 2))){
+        const toAcknowledgeDoc = childDoc.find(doc => doc.doc3_input_shipper_doc_quality == '2' && doc.event_doc_status_id != 5)
+        if(toAcknowledgeDoc){
+          if(result?.event_document_action?.some(action => action.event_doc_status_id != 1)){
+            // เอกสารลูกยัง draft → ใช้ status/action ของเอกสารหลัก
+            if(toAcknowledgeDoc.event_document_action.every(action => action.event_doc_status_id == 1)){
+              toAcknowledgeDoc.event_doc_status_id = result.event_doc_status_id
+              toAcknowledgeDoc.event_document_action = result.event_document_action
+            }
+            // เอกสารลูก submit แล้วแต่ยังไม่ acknowledge → รวม action จากเอกสารหลัก
+            else if(toAcknowledgeDoc.event_document_action.some(action => action.event_doc_status_id == 2) && !toAcknowledgeDoc.event_document_action.some(action => action.event_doc_status_id == 5)){
+              toAcknowledgeDoc.event_document_action = [...toAcknowledgeDoc.event_document_action, ...result.event_document_action].sort((a, b) => b.id - a.id)
+            }
+
+            // เติมค่า TSO ที่เอกสารลูกยังไม่มี จากเอกสารหลัก
+            if(!toAcknowledgeDoc.doc3_input_tso_disapeared_date && result.doc3_input_tso_disapeared_date){
+              toAcknowledgeDoc.doc3_input_tso_disapeared_date = result.doc3_input_tso_disapeared_date
+            }
+            if(!toAcknowledgeDoc.doc3_input_tso_disapeared_time && result.doc3_input_tso_disapeared_time){
+              toAcknowledgeDoc.doc3_input_tso_disapeared_time = result.doc3_input_tso_disapeared_time
+            }
+            if(!toAcknowledgeDoc.doc3_input_tso_down_date && result.doc3_input_tso_down_date){
+              toAcknowledgeDoc.doc3_input_tso_down_date = result.doc3_input_tso_down_date
+            }
+          }
+          return toAcknowledgeDoc
+        }
+        // ยังไม่มี acknowledge จาก shipper → รวม action จากเอกสาร quality '2' ที่ acknowledge แล้วเข้าเอกสารหลัก
+        else if(!result.event_document_action.some(action => action.event_doc_status_id == 5 && (action.user_type_id == 3 || action.user_type_id == 4))){
+          const acknowledgedDoc = childDoc.find(doc => doc.doc3_input_shipper_doc_quality == '2' && doc.event_doc_status_id == 5)
+          if(acknowledgedDoc){
+            result.event_document_action = [...result.event_document_action, ...acknowledgedDoc.event_document_action].sort((a, b) => b.id - a.id)
+          }
+        }
+      }
+      else{
+        // กรณีทั่วไป: ดึงชื่อบริษัทและ action ของ shipper จากเอกสารลูกมารวมในเอกสารหลัก
+        childDoc.map(doc => {
+          if(!result?.doc3_input_shipper_cpn_name && doc.doc3_input_shipper_cpn_name){
+            result.doc3_input_shipper_cpn_name = doc.doc3_input_shipper_cpn_name
+          }
+          const childDocAction = doc.event_document_action.filter(action => action.event_doc_status_id != 1 && (action.user_type_id == 3 || action.user_type_id == 4))
+          if(childDocAction.length > 0){
+            result.event_document_action = [...result.event_document_action, ...childDocAction].sort((a, b) => b.id - a.id)
+          }
+        })
+      }
+    }
     return result
   }
 
@@ -8711,8 +9091,46 @@ export class EventService {
 
   // email
   async doc3Action(id: any, payload: any, userId: any) {
-    const {event_doc_status_id, doc2_input_note} = payload
+    const {event_doc_status_id, doc2_input_note, fileFromShipper} = payload
 
+
+    const getEventDocument = await this.prisma.event_document.findFirst({
+      where: {
+        id: Number(id)
+      },
+      include: {
+        event_runnumber: {
+          include: {
+            event_document: {
+              where: {
+                event_doc_master_id: 3,
+                id: {
+                  not: Number(id)
+                }
+              }
+            }
+          }
+        },
+        group: true,
+        user_type: true,
+        create_by_account: {
+          select: {
+            id: true,
+            email: true,
+            first_name: true,
+            last_name: true
+          }
+        },
+        update_by_account: {
+          select: {
+            id: true,
+            email: true,
+            first_name: true,
+            last_name: true
+          }
+        }
+      }
+    })
     const result = await this.prisma.$transaction(
       async (prisma) => {
         const newDate = getTodayNowAdd7()
@@ -8823,6 +9241,48 @@ export class EventService {
           }
         })
 
+        if (fileFromShipper && fileFromShipper.length > 0) {
+          const fileData = fileFromShipper?.map((fileItem: any) => {
+            return {
+              url: fileItem,
+              event_document_id: Number(id),
+              create_date: getTodayNowAdd7().toDate(),
+              create_date_num: getTodayNowAdd7().unix(),
+              create_by: Number(userId)
+            }
+          })
+          await prisma.event_document_file.createMany({
+            data: fileData
+          })
+        }
+
+        if(getEventDocument && getEventDocument.event_doc_status_id == 1 && event_doc_status_id == 2){
+          const toRunDocCodeList = getEventDocument.event_runnumber.event_document.filter(item => item.ref_document && !item.document_code).sort((a, b) => a.id - b.id)
+          const contractCodeCount = await prisma.event_document.count({
+            where: {
+              event_runnumber_id: getEventDocument.event_runnumber.id,
+              event_doc_master_id: 3,
+              document_code: {
+                not: null
+              }
+            }
+          })
+
+          await Promise.all(toRunDocCodeList.map(async (eventDocument, index) => {
+            await prisma.event_document.update({
+              where: {
+                id: eventDocument.id
+              },
+              data: {
+                document_code: contractCodeCount + index + 1,
+                update_date: getTodayNowAdd7().toDate(),
+                update_date_num: getTodayNowAdd7().unix(),
+                update_by: Number(userId)
+              }
+            })
+          }))
+        }
+
         const eventRunId = await prisma.event_runnumber.findFirst({
           where: {
             event_document: {
@@ -8875,6 +9335,7 @@ export class EventService {
       }
     })
 
+    if(event_doc_status_id != 1){
     // เพิ่มคนสร้าง
     const docId = await this.prisma.event_document.findFirst({
       where: {
@@ -8885,6 +9346,7 @@ export class EventService {
         create_by: true,
         group: true,
         group_id: true,
+        document_code: true,
         event_runnumber: true
       }
     })
@@ -8935,6 +9397,11 @@ export class EventService {
     const header = event_doc_status_id === 5 ? `Shipper ${docId?.group?.name} รับทราบคุณภาพก๊าซหรือปริมาณก๊าซนำเข้ากลับเป็นปกติ` : ``
     const subject = event_doc_status_id === 5 ? `Events/Offspec Gas - Shipper Accept (Doc.3)` : ``
 
+    const fileNameEventNumber = docId?.event_runnumber?.event_nember?.replaceAll('OSG', 'OSG3') || 'offspec_document';
+    const fileName = docId?.document_code ? 
+      `${fileNameEventNumber}-${docId?.document_code?.toString()?.padStart(2, '0') || ''}-${docId?.group?.name || ''}.pdf` :
+      `${fileNameEventNumber}.pdf`;
+
     const excelBuffer = await this.doc3PDF(docId?.id, null, null, docId?.group_id, true)
     try {
       const emailNotificationData = await emailNotificationDAM(this.prisma, 32) // emailNotificationData?.subject subject: emailNotificationData?.subject || "", detail: emailNotificationData?.detail || "",
@@ -8955,16 +9422,18 @@ export class EventService {
           </ul>
         </div>
         `,
-        filename: 'offspec_document.pdf',
+        // filename: 'offspec_document.pdf',
+        filename: fileName,
         contentType: 'application/pdf'
       }
       await sendEmailProviderCustomDocs(originalData)
     } catch (error) {}
 
+    }
     return findOnce
   }
 
-  async doc3PDF(id: any, userId: any, res: any, shipperIds?: any, buff?: any) {
+  async doc3PDF(id: any, userId: any, res: any, shipperIds?: any, buff?: any, previewDocument?: any) {
     const logoImage = `data:image/png;base64,${logoPtt}`
     const logoUsed = `data:image/png;base64,${used}`
     const logoNotUsed = `data:image/png;base64,${notUsed}`
@@ -8994,21 +9463,10 @@ export class EventService {
       }
     })
 
-    const userTypeId = group?.user_type?.id
+    const userTypeId = previewDocument ? 3 : group?.user_type?.id
     const groupId = group?.id
     if (userTypeId === 3 || userTypeId === 4) {
-      // {
-      //                   text: [
-      //                     'หมายเหตุ : ',
-      //                     {
-      //                       text:
-      //                         input_note ? input_note : '____________',
-      //                       decoration: input_note && 'underline',
-      //                     },
-      //                   ],
-      //               margin: [0, 5, 0, 2],
-      //             },
-      const findRunnumber = await this.prisma.event_runnumber?.findFirst({
+      const findRunnumber = previewDocument?.event_runnumber ?? (await this.prisma.event_runnumber?.findFirst({
         where: {
           event_document: {
             some: {
@@ -9032,7 +9490,7 @@ export class EventService {
                   group: {
                     select: {
                       id: true,
-                      name: true,
+                      name: true
                     }
                   },
                   create_by_account: {
@@ -9059,18 +9517,186 @@ export class EventService {
             }
           }
         }
-      })
+      }))
 
-      const fDoc2 = findRunnumber?.event_document?.filter(f => f?.event_doc_master_id === 2 && f?.event_doc_status_id != 1)
+      const fDoc2 = findRunnumber?.event_document?.filter((f) => f?.event_doc_master_id === 2 && f?.event_doc_status_id != 1)
       const fDoc1 = findRunnumber?.event_document?.filter((f: any) => f?.event_doc_master_id === 1)
 
-      const document_code_num = fDoc2?.length > 0 ? 2 : 1  // document_code_num 2 มี 3 ช่อง document_code_num 1 มี 2 ช่อง
-      const document_code_arr = (fDoc2?.length > 0 ? fDoc2 : fDoc1 || [])?.find((f: any) => f?.group?.id === groupId)
-      const document_code = `${findRunnumber?.event_nember}/${document_code_arr?.document_code || ''}-${group?.name}`
 
-      const rdoc1Find = await this.doc3Find(findRunnumber?.id, userId, null, shipperIds)
+      let dataToGenPdfList = previewDocument ? [previewDocument] : await this.prisma.event_document.findMany({
+        where: shipperIds ? {
+          id: Number(id)
+        } :
+        {
+          event_runnumber_id: findRunnumber?.id,
+          event_doc_master_id: 3,
+          ref_document: {
+            not: null
+          },
+          group_id: groupId
+        },
+        include: {
+          event_runnumber: {
+            include: {
+              event_status: true,
+              group: true,
+              user_type: true,
+              create_by_account: {
+                select: {
+                  id: true,
+                  email: true,
+                  first_name: true,
+                  last_name: true,
+                  signature_base_64: true
+                }
+              },
+              update_by_account: {
+                select: {
+                  id: true,
+                  email: true,
+                  first_name: true,
+                  last_name: true,
+                  signature_base_64: true
+                }
+              }
+            }
+          },
+          event_doc_master: true,
+          event_doc_status: true,
+          group: true,
+          user_type: true,
+          create_by_account: {
+            select: {
+              id: true,
+              email: true,
+              first_name: true,
+              last_name: true,
+              signature_base_64: true,
+              account_manage: {
+                include: {
+                  division: true,
+                  group: true
+                }
+              }
+            }
+          },
+          update_by_account: {
+            select: {
+              id: true,
+              email: true,
+              first_name: true,
+              last_name: true,
+              signature_base_64: true
+            }
+          },
+          event_document_file: {
+            include: {
+              create_by_account: {
+                select: {
+                  id: true,
+                  email: true,
+                  first_name: true,
+                  last_name: true
+                }
+              },
+              update_by_account: {
+                select: {
+                  id: true,
+                  email: true,
+                  first_name: true,
+                  last_name: true
+                }
+              }
+            },
+            orderBy: {
+              id: 'desc'
+            }
+          },
+          event_document_file_pdf: {
+            include: {
+              create_by_account: {
+                select: {
+                  id: true,
+                  email: true,
+                  first_name: true,
+                  last_name: true
+                }
+              },
+              update_by_account: {
+                select: {
+                  id: true,
+                  email: true,
+                  first_name: true,
+                  last_name: true
+                }
+              }
+            }
+          },
+          event_document_action: {
+            include: {
+              event_doc_master: true,
+              event_doc_status: true,
+              group: true,
+              user_type: true,
+              create_by_account: {
+                select: {
+                  id: true,
+                  email: true,
+                  first_name: true,
+                  last_name: true,
+                  signature: true,
+                  signature_base_64: true
+                }
+              },
+              update_by_account: {
+                select: {
+                  id: true,
+                  email: true,
+                  first_name: true,
+                  last_name: true,
+                  signature: true,
+                  signature_base_64: true
+                }
+              }
+            },
+            orderBy: {
+              id: 'desc'
+            }
+          }
+        }
+      })
+      let archive: any = undefined
+      if(dataToGenPdfList.length > 1) {
+        archive = archiver('zip')
+        !!!buff && res.setHeader('Content-Type', 'application/zip')
+        !!!buff && res.setHeader('Content-Disposition', 'attachment; filename=documents.zip')
+        !!!buff && archive.pipe(res)
+      }
 
-      const document_code_doc3 = `${findRunnumber?.event_nember}/${rdoc1Find?.document_code || ''}-${group?.name}`
+    
+      for (let i = 0; i < dataToGenPdfList.length; i++) {
+        const rdoc1Find = dataToGenPdfList[i]
+
+        const rdoc1AccountManage = Array.isArray(rdoc1Find?.create_by_account?.account_manage) && rdoc1Find?.create_by_account?.account_manage.length > 0 ? rdoc1Find?.create_by_account?.account_manage[0] : {}
+        const isShipperRefDoc1 = (rdoc1AccountManage.user_type_id === 3 || rdoc1AccountManage.user_type_id  === 4) &&
+          (rdoc1Find?.doc3_input_shipper_doc_quality == 1 || rdoc1Find?.doc3_input_shipper_doc_quality == '1');
+        let document_code_num = 1 // document_code_num 2 มี 3 ช่อง document_code_num 1 มี 2 ช่อง
+        let fDocRef = []
+        if((isShipperRefDoc1 && fDoc1?.length > 0)){
+          fDocRef = fDoc1
+        }
+        else if(fDoc2?.length > 0){
+          fDocRef = fDoc2
+          document_code_num = 2
+        }
+        else{
+          fDocRef = fDoc1 || []
+        }
+
+        const event_nember = findRunnumber?.event_nember?.replaceAll('OSG', 'OSG3')
+        const document_code_doc3 = `${event_nember}-${rdoc1Find?.document_code ? `${rdoc1Find?.document_code?.toString()?.padStart(2, '0')}-${isShipperRefDoc1 ? 'TSO' : group?.name}` : 'Auto Gen'}`
+        const document_code_arr = fDocRef.find((f: any) => f?.group?.id === groupId)
+        const document_code = document_code_arr ? `${findRunnumber?.event_nember?.replaceAll('OSG', document_code_num == 2 ? 'OSG2' : 'OSG1')}-${document_code_arr.document_code?.toString()?.padStart(2, '0') || ''}-${document_code_num == 2 ? group?.name || '' : 'TSO'}` : document_code_doc3
 
       const event_document_action = rdoc1Find?.event_document_action
 
@@ -9080,8 +9706,8 @@ export class EventService {
       const toFullname = toAction?.event_doc_status_id !== 1 && toAction?.event_doc_status_id !== 2 && toAction?.create_by_account?.first_name && toAction?.create_by_account?.last_name ? `${toAction?.create_by_account?.first_name} ${toAction?.create_by_account?.last_name}` : ''
 
       const userType_ = toAction?.group?.user_type_id // (userType_ === 3 ? ' Shipper' : "")
-      const toCompany = (toAction?.group?.name && toAction?.group?.name + (userType_ === 3 ? ' Shipper' : "")) || ''
-      const toDate = dayjs(toAction?.create_date).locale('th')
+      const toCompany = (toAction?.group?.name && toAction?.group?.name + (userType_ === 3 ? ' Shipper' : '')) || ''
+      const toDate = toAction?.create_date ? dayjs(toAction?.create_date).locale('th') : null;
       const toSignature = (toAction?.event_doc_status_id !== 1 && toAction?.event_doc_status_id !== 2 && toAction?.create_by_account?.signature_base_64) || '' //
 
       // ---- create runnumber
@@ -9090,7 +9716,7 @@ export class EventService {
 
       const fromFullname = rdoc1Find?.create_by_account?.first_name && rdoc1Find?.create_by_account?.last_name ? `${rdoc1Find?.create_by_account?.first_name} ${rdoc1Find?.create_by_account?.last_name}` : ''
       // const fromCompany = rdoc1Find?.user_type_id !== 3 ? 'บริษัท ปตท.จำกัด (มหาชน)' : rdoc1Find?.group?.company_name || ''
-      const fromCompany = rdoc1Find?.create_by_account?.account_manage?.[0]?.user_type_id === 3 ? `${(rdoc1Find?.group?.name || '')} Shipper` : rdoc1Find?.create_by_account?.account_manage?.[0]?.user_type_id === 4 ? (rdoc1Find?.group?.name || '') : 'PTT TSO'
+      const fromCompany = rdoc1Find?.create_by_account?.account_manage?.[0]?.user_type_id === 3 ? `${rdoc1Find?.group?.name || ''} Shipper` : rdoc1Find?.create_by_account?.account_manage?.[0]?.user_type_id === 4 ? rdoc1Find?.group?.name || '' : 'PTT TSO'
 
       const fromSignature = rdoc1Find?.create_by_account?.signature_base_64 || '' // แจ้งโดย
 
@@ -9098,14 +9724,12 @@ export class EventService {
 
       // - - - -
 
-      const event_nember = rdoc1Find?.event_runnumber?.event_nember
       const event_doc_status = rdoc1Find?.event_doc_status?.id // 3 accept, 4 reject, 5 Acknowledge
       const event_runnumber = dayjs(rdoc1Find?.event_date).locale('th')
 
       const input_shipper_doc_number = rdoc1Find?.doc3_input_shipper_doc_number
       const input_shipper_doc_quality = rdoc1Find?.doc3_input_shipper_doc_quality
-      const input_shipper_down_date =
-        rdoc1Find?.doc3_input_shipper_down_date && `${dayjs(rdoc1Find?.doc3_input_shipper_down_date).locale('th').format('DD')} / ${dayjs(rdoc1Find?.doc3_input_shipper_down_date).locale('th').format('MMM')} ${dayjs(rdoc1Find?.doc3_input_shipper_down_date).locale('th').format('BBBB')}`
+      const input_shipper_down_date = rdoc1Find?.doc3_input_shipper_down_date && `${dayjs(rdoc1Find?.doc3_input_shipper_down_date).locale('th').format('DD')} / ${dayjs(rdoc1Find?.doc3_input_shipper_down_date).locale('th').format('MMM')} / ${dayjs(rdoc1Find?.doc3_input_shipper_down_date).locale('th').format('BBBB')}`
       const input_shipper_time_event_end_date =
         rdoc1Find?.doc3_input_shipper_time_event_end_date &&
         `${dayjs(rdoc1Find?.doc3_input_shipper_time_event_end_date).locale('th').format('DD')} / ${dayjs(rdoc1Find?.doc3_input_shipper_time_event_end_date).locale('th').format('MMM')} / ${dayjs(rdoc1Find?.doc3_input_shipper_time_event_end_date).locale('th').format('BBBB')}`
@@ -9119,44 +9743,46 @@ export class EventService {
         rdoc1Find?.doc3_input_tso_disapeared_date && `${dayjs(rdoc1Find?.doc3_input_tso_disapeared_date).locale('th').format('DD')} / ${dayjs(rdoc1Find?.doc3_input_tso_disapeared_date).locale('th').format('MMM')} / ${dayjs(rdoc1Find?.doc3_input_tso_disapeared_date).locale('th').format('BBBB')}`
       const input_tso_disapeared_time = rdoc1Find?.doc3_input_tso_disapeared_time
       const input_tso_doc_number = rdoc1Find?.doc3_input_tso_doc_number
-      const input_tso_down_date = rdoc1Find?.doc3_input_tso_down_date && `${dayjs(rdoc1Find?.doc3_input_tso_down_date).locale('th').format('DD')} / ${dayjs(rdoc1Find?.doc3_input_tso_down_date).locale('th').format('MMM')} ${dayjs(rdoc1Find?.doc3_input_tso_down_date).locale('th').format('BBBB')}`
+      const input_tso_down_date = rdoc1Find?.doc3_input_tso_down_date && `${dayjs(rdoc1Find?.doc3_input_tso_down_date).locale('th').format('DD')} / ${dayjs(rdoc1Find?.doc3_input_tso_down_date).locale('th').format('MMM')} / ${dayjs(rdoc1Find?.doc3_input_tso_down_date).locale('th').format('BBBB')}`
       const input_notifyby = rdoc1Find?.doc3_input_notifyby
       const input_shipper_cpn_name = rdoc1Find?.doc3_input_shipper_cpn_name
 
       const longdo_dict = rdoc1Find?.longdo_dict //สำเนา
 
-
       let doc2GroupName = ''
       let doc2Fullname = ''
       let doc2DivisionShortName = ''
       let doc2Signature = ''
-      let doc2Date: dayjs.Dayjs = toDate
+      let doc2Date: dayjs.Dayjs | null = toDate
       let tsoFullname = ''
       let tsoDivisionShortName = ''
       let tsoSignature = ''
-      let tsoDate: dayjs.Dayjs = toDate
-      let tsoAcknowledgeAction : {
-        id: number;
-        user_type_id: number;
-        group: {
-            id: number;
-        };
-        event_doc_status_id: number;
-        create_by_account: {
-          id: number;
-          first_name: string;
-          last_name: string;
-          signature_base_64: string;
-          account_manage: {
-            division: {
-              id: number;
-              division_short_name: string;
+      let tsoDate: dayjs.Dayjs | null = toDate
+      let tsoAcknowledgeAction:
+        | {
+            id: number
+            user_type_id: number
+            group: {
+              id: number
+              name: string
             }
-          }[]
-        };
-        create_date: Date;
-      } | undefined = undefined 
-      if(document_code_num == 2){
+            event_doc_status_id: number
+            create_by_account: {
+              id: number
+              first_name: string
+              last_name: string
+              signature_base_64: string
+              account_manage: {
+                division: {
+                  id: number
+                  division_short_name: string
+                }
+              }[]
+            }
+            create_date: Date
+          }
+        | undefined = undefined
+      if (document_code_num == 2) {
         // const doc2Action = fDoc2?.find(f => f?.group?.id === groupId && f?.event_doc_status_id !== 1 && f?.event_doc_status_id !== 2)
         //   ?.event_document_action
         //   ?.find(f => (f?.user_type_id === 3 || f?.user_type_id === 4) && f?.group?.id === groupId && f?.event_doc_status_id !== 1 && f?.event_doc_status_id !== 2)
@@ -9164,33 +9790,53 @@ export class EventService {
         // doc2Fullname = doc2Action?.create_by_account?.first_name && doc2Action?.create_by_account?.last_name ? `${doc2Action?.create_by_account?.first_name} ${doc2Action?.create_by_account?.last_name}` : ''
 
         // doc2DivisionShortName = (doc2Action?.user_type_id !== 3 && doc2Action?.user_type_id !== 4) ? 'PTT TSO' : doc2Action?.group?.name ? (doc2Action?.group?.name + ' Shipper') : ''
-  
+
         // doc2Signature = doc2Action?.create_by_account?.signature_base_64 || '' // แจ้งโดย
-  
+
         // doc2Date = dayjs(doc2Action?.create_date).locale('th')
-        const tsoSubmitAction = rdoc1Find?.event_document_action?.find(f => (f?.user_type_id === 1 || f?.user_type_id === 2) && f?.event_doc_status_id == 2)
-        if(tsoSubmitAction){
+        const tsoAcknowlegdeAction = rdoc1Find?.event_document_action?.find((f: any) => (f?.user_type_id === 1 || f?.user_type_id === 2) && f?.event_doc_status_id == 5)
+        const tsoSubmitAction = rdoc1Find?.event_document_action?.find((f: any) => (f?.user_type_id === 1 || f?.user_type_id === 2) && f?.event_doc_status_id == 2)
+        if(tsoAcknowlegdeAction){
+          const fDoc3List = findRunnumber?.event_document?.filter((f) => f?.event_doc_master_id === 3)
+          fDoc3List.find((f:any) => {
+            const acknowledgeAction = f?.event_document_action?.find((action) => (action?.user_type_id === 1 || action?.user_type_id === 2) && action?.event_doc_status_id === 5)
+            if (acknowledgeAction) {
+              tsoAcknowledgeAction = acknowledgeAction
+              return true
+            } else {
+              return false
+            }
+          })
+
+          if (tsoAcknowledgeAction) {
+            doc2GroupName = tsoAcknowledgeAction.group?.name || ''
+            doc2Fullname = tsoAcknowledgeAction.create_by_account?.first_name && tsoAcknowledgeAction.create_by_account?.last_name ? `${tsoAcknowledgeAction.create_by_account?.first_name} ${tsoAcknowledgeAction.create_by_account?.last_name}` : ''
+            doc2Signature = tsoAcknowledgeAction.create_by_account?.signature_base_64 || '' // แจ้งโดย
+            // tsoDivisionShortName = tsoAcknowledgeAction.create_by_account?.account_manage?.find(account_manage => account_manage?.division?.division_short_name)?.division?.division_short_name || '' // แจ้งโดย
+            doc2DivisionShortName = 'PTT TSO'
+            doc2Date = dayjs(tsoAcknowledgeAction.create_date).locale('th')
+          }
+        }
+        else if (tsoSubmitAction){
           doc2GroupName = tsoSubmitAction.group?.name || ''
           doc2Fullname = tsoSubmitAction.create_by_account?.first_name && tsoSubmitAction.create_by_account?.last_name ? `${tsoSubmitAction.create_by_account?.first_name} ${tsoSubmitAction.create_by_account?.last_name}` : ''
-          doc2DivisionShortName = (tsoSubmitAction.user_type_id !== 3 && tsoSubmitAction.user_type_id !== 4) ? 'PTT TSO' : tsoSubmitAction.group?.name ? (tsoSubmitAction.group?.name + `${tsoSubmitAction.user_type_id == 3 ? ' Shipper' : ''}`) : ''
+          doc2DivisionShortName = tsoSubmitAction.user_type_id !== 3 && tsoSubmitAction.user_type_id !== 4 ? 'PTT TSO' : tsoSubmitAction.group?.name ? tsoSubmitAction.group?.name + `${tsoSubmitAction.user_type_id == 3 ? ' Shipper' : ''}` : ''
           doc2Signature = tsoSubmitAction.create_by_account?.signature_base_64 || ''
           doc2Date = dayjs(tsoSubmitAction.create_date).locale('th')
         }
-      }
-      else{
-        const fDoc3List = findRunnumber?.event_document?.filter(f => f?.event_doc_master_id === 3)
-        fDoc3List.find(f => {
-          const acknowledgeAction = f?.event_document_action?.find(action => (action?.user_type_id === 1 || action?.user_type_id === 2) && action?.event_doc_status_id === 5)
-          if(acknowledgeAction){
+      } else {
+        const fDoc3List = findRunnumber?.event_document?.filter((f) => f?.event_doc_master_id === 3)
+        fDoc3List.find((f) => {
+          const acknowledgeAction = f?.event_document_action?.find((action) => (action?.user_type_id === 1 || action?.user_type_id === 2) && action?.event_doc_status_id === 5)
+          if (acknowledgeAction) {
             tsoAcknowledgeAction = acknowledgeAction
             return true
-          }
-          else{
+          } else {
             return false
           }
         })
-  
-        if(tsoAcknowledgeAction){
+
+        if (tsoAcknowledgeAction) {
           tsoFullname = tsoAcknowledgeAction.create_by_account?.first_name && tsoAcknowledgeAction.create_by_account?.last_name ? `${tsoAcknowledgeAction.create_by_account?.first_name} ${tsoAcknowledgeAction.create_by_account?.last_name}` : ''
           tsoSignature = tsoAcknowledgeAction.create_by_account?.signature_base_64 || '' // แจ้งโดย
           // tsoDivisionShortName = tsoAcknowledgeAction.create_by_account?.account_manage?.find(account_manage => account_manage?.division?.division_short_name)?.division?.division_short_name || '' // แจ้งโดย
@@ -9199,266 +9845,100 @@ export class EventService {
         }
       }
 
-      const fn_3 = document_code_num == 2 ? {
-                table: {
-                  widths: ['*', '*', '*'],
-                  body: [
-                    [
-                      {
-                        stack: [
-                          (rdoc1Find?.user_type_id === 2 || rdoc1Find?.user_type_id === 1)
-                            ? {
-                                text: `แจ้งโดย (PTT TSO)`
-                              }
-                            : fromSignature
-                              ? {
-                                  columns: [
-                                    {
-                                      text: 'แจ้งโดย ',
-                                      width: 'auto',
-                                      alignment: 'right'
-                                    },
-                                    {
-                                      image: fromSignature, // base64 หรือ path
-                                      width: 50,
-                                      alignment: 'center'
-                                    },
-                                    {
-                                      text: '',
-                                      width: 'auto',
-                                      alignment: 'left'
-                                    }
-                                  ],
-                                  columnGap: 5, // ระยะห่างระหว่างวงเล็บกับภาพ
-                                  margin: [0, 2, 0, 5] // ปรับระยะรอบภาพ
-                                }
-                              : {
-                                  text: `แจ้งโดย `
-                                },
-  
-                          {
-                            text: fromFullnameH ? `( ${fromFullnameH} )` : `(                                   )`
-                          },
-                          {
-                            text: `หน่วยงาน ${fromCompany || 'PTT TSO'}`
-                          },
-                          {
-                            text: `วันที่เดือนปี: ${fromDate.format('DD')} / ${fromDate.format('MM')} / ${fromDate.format('BB')}`
-                          },
-                          {
-                            text: `เวลา : ${fromDate.format('HH:mm')} น.`
-                          }
-                        ],
-                        margin: [5, 5, 5, 5]
-                      },
-                      {
-                        stack: [
-                          doc2Signature && doc2Fullname
-                            ? {
-                                columns: [
-                                  {
-                                    text: 'รับทราบโดย',
-                                    width: 'auto',
-                                    alignment: 'right'
-                                  },
-                                  {
-                                    image: doc2Signature, // base64 หรือ path
-                                    width: 50,
-                                    alignment: 'center'
-                                  },
-                                  {
-                                    text: '',
-                                    width: 'auto',
-                                    alignment: 'left'
-                                  }
-                                ],
-                                columnGap: 5, // ระยะห่างระหว่างวงเล็บกับภาพ
-                                margin: [0, 2, 0, 5] // ปรับระยะรอบภาพ
-                              }
-                            : {
-                                text: `รับทราบโดย`
-                              },
-                          {
-                            text: doc2GroupName && doc2Fullname ? `( ${doc2GroupName} )` : `(                                   )`
-                          },
-                          {
-                            text: `หน่วยงาน ${doc2DivisionShortName}`
-                          },
-                          {
-                            text: `วันที่เดือนปี: ${!!!doc2Fullname ? ' ' : doc2Date.format('DD')} / ${!!!doc2Fullname ? ' ' : doc2Date.format('MM')} / ${!!!doc2Fullname ? ' ' : doc2Date.format('BB')}`
-                          },
-                          {
-                            text: `เวลา : ${!!!doc2Fullname ? ' ' : doc2Date.format('HH:mm')} น.`
-                          }
-                          // {
-                          //   text: doc2DivisionShortName ? `หน่วยงาน ${doc2DivisionShortName}` : `หน่วยงาน ………………………………………`
-                          // },
-                          // {
-                          //   text: (doc2Fullname && doc2Date && doc2Date.isValid()) ? `วันที่เดือนปี: ${doc2Date.format('DD')} / ${doc2Date.format('MM')} / ${doc2Date.format('BB')}` : `วันที่เดือนปี : ………/…………/…………`
-                          // },
-                          // {
-                          //   text: (doc2Fullname && doc2Date && doc2Date.isValid()) ? `${doc2Date.format('HH:mm')} น.` : `เวลา : ………………………………………`
-                          // }
-                        ],
-                        margin: [5, 5, 5, 5]
-                      },
-                      {
-                        stack: [
-                          toSignature && toFullname
-                            ? {
-                                columns: [
-                                  {
-                                    text: 'รับทราบโดย',
-                                    width: 'auto',
-                                    alignment: 'right'
-                                  },
-                                  {
-                                    image: toSignature, // base64 หรือ path
-                                    width: 50,
-                                    alignment: 'center'
-                                  },
-                                  {
-                                    text: '',
-                                    width: 'auto',
-                                    alignment: 'left'
-                                  }
-                                ],
-                                columnGap: 5, // ระยะห่างระหว่างวงเล็บกับภาพ
-                                margin: [0, 2, 0, 5] // ปรับระยะรอบภาพ
-                              }
-                            : {
-                                text: `รับทราบโดย`
-                              },
-                          {
-                            text: toFullname ? toFullname : `…………………………………………`
-                          },
-                          {
-                            text: toGroupName ? `( ${toGroupName} )` : `(                                   )`
-                          },
-                          {
-                            text: toCompany ? `หน่วยงาน ${toCompany}` : `หน่วยงาน ………………………………………`
-                          },
-                          {
-                            text: (toAction && toDate && toDate.isValid()) ? `วันที่เดือนปี: ${toDate.format('DD')} / ${toDate.format('MM')} / ${toDate.format('BB')}` : `วันที่เดือนปี : ………/…………/…………`
-                          },
-                          {
-                            text: (toAction && toDate && toDate.isValid()) ? `${toDate.format('HH:mm')} น.` : `เวลา : ………………………………………`
-                          }
-                        ],
-                        margin: [5, 5, 5, 5]
-                      }
-                    ]
+      const fn_3 =
+        document_code_num == 2
+          ? {
+              table: {
+                widths: ['*', '*', '*'],
+                body: [
+                  [
+                    {
+                      stack: this.pdfSignBlock({
+                        maxLineWidth: 140,
+                        label: 'แจ้งโดย',
+                        signature: fromSignature,
+                        // signature: rdoc1Find?.user_type_id === 2 || rdoc1Find?.user_type_id === 1 ? '' : fromSignature,
+                        // lineName: rdoc1Find?.user_type_id === 2 || rdoc1Find?.user_type_id === 1 ? 'PTT TSO' : '',
+                        name: fromFullname,
+                        company: fromCompany || 'PTT TSO',
+                        timeText: fromDate.format('HH:mm'),
+                        dateText: `${fromDate.format('DD')} / ${fromDate.format('MM')} / ${fromDate.format('BBBB')}`
+                      }),
+                      margin: [5, 5, 5, 5]
+                    },
+                    {
+                      stack: this.pdfSignBlock({
+                        maxLineWidth: 140,
+                        label: 'รับทราบโดย',
+                        signature: doc2Signature && doc2Fullname ? doc2Signature : '',
+                        // lineName: doc2Fullname,
+                        name: doc2GroupName && doc2Fullname ? doc2Fullname : '',
+                        company: doc2DivisionShortName,
+                        timeText: doc2Fullname && doc2Date?.isValid() ? doc2Date.format('HH:mm') : ' ',
+                        dateText: doc2Fullname && doc2Date?.isValid() ? `${doc2Date.format('DD')} / ${doc2Date.format('MM')} / ${doc2Date.format('BBBB')}` : ' '
+                      }),
+                      margin: [5, 5, 5, 5]
+                    },
+                    {
+                      stack: this.pdfSignBlock({
+                        maxLineWidth: 140,
+                        label: 'รับทราบโดย',
+                        signature: toSignature && toFullname ? toSignature : '',
+                        // lineName: toFullname,
+                        name: toFullname,
+                        company: toCompany,
+                        timeText: toAction && toDate && toDate.isValid() ? toDate.format('HH:mm') : '',
+                        dateText: toAction && toDate && toDate.isValid() ? `${toDate.format('DD')} / ${toDate.format('MM')} / ${toDate.format('BBBB')}` : ''
+                      }),
+                      margin: [5, 5, 5, 5]
+                    }
                   ]
-                },
-                layout: {
-                  hLineWidth: () => 0.5,
-                  vLineWidth: () => 0.5
-                },
-                margin: [0, 0, 0, 0]
-              } :{
-                table: {
-                  widths: ['*', '*'],
-                  body: [
-                    [
-                      {
-                        stack: [
-                          (rdoc1Find?.user_type_id === 2 || rdoc1Find?.user_type_id === 1)
-                            ? {
-                                text: `แจ้งโดย (PTT TSO)`
-                              }
-                            : fromSignature
-                              ? {
-                                  columns: [
-                                    {
-                                      text: 'แจ้งโดย ',
-                                      width: 'auto',
-                                      alignment: 'right'
-                                    },
-                                    {
-                                      image: fromSignature, // base64 หรือ path
-                                      width: 50,
-                                      alignment: 'center'
-                                    },
-                                    {
-                                      text: '',
-                                      width: 'auto',
-                                      alignment: 'left'
-                                    }
-                                  ],
-                                  columnGap: 5, // ระยะห่างระหว่างวงเล็บกับภาพ
-                                  margin: [0, 2, 0, 5] // ปรับระยะรอบภาพ
-                                }
-                              : {
-                                  text: `แจ้งโดย `
-                                },
-  
-                          {
-                            text: fromFullnameH ? `( ${fromFullnameH} )` : `(                                   )`
-                          },
-                          {
-                            text: `หน่วยงาน ${fromCompany}`
-                          },
-                          {
-                            text: `วันที่เดือนปี: ${fromDate.format('DD')} / ${fromDate.format('MM')} / ${fromDate.format('BB')}`
-                          },
-                          {
-                            text: `เวลา : ${fromDate.format('HH:mm')} น.`
-                          }
-                        ],
-                        margin: [5, 5, 5, 5]
-                      },
-                      {
-                        stack: [
-                          tsoSignature
-                            ? {
-                                columns: [
-                                  {
-                                    text: 'รับทราบโดย',
-                                    width: 'auto',
-                                    alignment: 'right'
-                                  },
-                                  {
-                                    image: tsoSignature, // base64 หรือ path
-                                    width: 50,
-                                    alignment: 'center'
-                                  },
-                                  {
-                                    text: '',
-                                    width: 'auto',
-                                    alignment: 'left'
-                                  }
-                                ],
-                                columnGap: 5, // ระยะห่างระหว่างวงเล็บกับภาพ
-                                margin: [0, 2, 0, 5] // ปรับระยะรอบภาพ
-                              }
-                            : {
-                                text: tsoAcknowledgeAction ? 'รับทราบโดย (PTT TSO)' : 'รับทราบโดย',
-                              },
-                          {
-                            text: tsoFullname ? `( ${tsoFullname} )` : `(                                   )`
-                          },
-                          {
-                            text: `หน่วยงาน ${tsoDivisionShortName}`
-                          },
-                          {
-                            text: `วันที่เดือนปี: ${tsoDate.isValid() ? `${tsoDate.format('DD')} / ${tsoDate.format('MM')} / ${tsoDate.format('BB')}` : '  /   /  '}`
-                          },
-                          {
-                            text: `เวลา : ${tsoDate.isValid() ? tsoDate.format('HH:mm') : ' '} น.`
-                          }
-                        ],
-                        margin: [5, 5, 5, 5]
-                      },
-                    
-                    ]
+                ]
+              },
+              layout: {
+                hLineWidth: () => 0.5,
+                vLineWidth: () => 0.5
+              },
+              margin: [0, 0, 0, 0]
+            }
+          : {
+              table: {
+                widths: ['*', '*'],
+                body: [
+                  [
+                    {
+                      stack: this.pdfSignBlock({
+                        label: 'แจ้งโดย',
+                        signature: rdoc1Find?.user_type_id === 2 || rdoc1Find?.user_type_id === 1 ? '' : fromSignature,
+                        // lineName: rdoc1Find?.user_type_id === 2 || rdoc1Find?.user_type_id === 1 ? 'PTT TSO' : '',
+                        name: fromFullname,
+                        company: fromCompany,
+                        timeText: fromDate.format('HH:mm'),
+                        dateText: `${fromDate.format('DD')} / ${fromDate.format('MM')} / ${fromDate.format('BBBB')}`
+                      }),
+                      margin: [5, 5, 5, 5]
+                    },
+                    {
+                      stack: this.pdfSignBlock({
+                        label: 'รับทราบโดย',
+                        signature: tsoSignature,
+                        // lineName: !tsoSignature && tsoAcknowledgeAction ? 'PTT TSO' : '',
+                        name: tsoFullname,
+                        company: tsoDivisionShortName,
+                        timeText: tsoDate?.isValid() ? tsoDate.format('HH:mm') : ' ',
+                        dateText: tsoDate?.isValid() ? `${tsoDate.format('DD')} / ${tsoDate.format('MM')} / ${tsoDate.format('BBBB')}` : ' '
+                      }),
+                      margin: [5, 5, 5, 5]
+                    }
                   ]
-                },
-                layout: {
-                  hLineWidth: () => 0.5,
-                  vLineWidth: () => 0.5
-                },
-                margin: [0, 0, 0, 0]
-              }
+                ]
+              },
+              layout: {
+                hLineWidth: () => 0.5,
+                vLineWidth: () => 0.5
+              },
+              margin: [0, 0, 0, 0]
+            }
 
       ;(pdfMake as any).vfs = vfs
       const fonts = {
@@ -9488,7 +9968,7 @@ export class EventService {
                     alignment: 'right'
                   },
                   {
-                    text: `วันเดือนปีเอกสาร: ……${event_runnumber.format('DD')}…/……${event_runnumber.format('MMM')}……${event_runnumber.format('BBBB')}…………`,
+                    text: `วันเดือนปีเอกสาร: ……${event_runnumber.format('DD')}…/…${event_runnumber.format('MMM')}…/…${event_runnumber.format('BBBB')}…………`,
                     fontSize: 12,
                     alignment: 'right'
                   }
@@ -9536,7 +10016,7 @@ export class EventService {
                   },
                   {
                     // stack: [`${group?.name}`, `${toCompany}`],
-                    stack: [`${group?.name}`]
+                    stack: [`${(isShipperRefDoc1 && fDoc1?.length > 0) ? 'TSO' : group?.name}`]
                     // margin: [0, 10, 0, 10], // << บังคับความสูงให้จัดกลาง
                   }
                 ],
@@ -9718,10 +10198,10 @@ export class EventService {
                               {
                                 // text: input_tso_doc_number ? input_tso_doc_number : '____________',
                                 // decoration: input_tso_doc_number && 'underline'
-                                text: document_code ? document_code : '____________',
-                                decoration: document_code && 'underline'
+                                text: (document_code && (input_tso_down_date || input_tso_disapeared_date || input_tso_disapeared_time || (document_code_num == 2 && (doc2GroupName || doc2Fullname || doc2DivisionShortName)))) ? document_code : '____________',
+                                decoration: (document_code && (input_tso_down_date || input_tso_disapeared_date || input_tso_disapeared_time || (document_code_num == 2 && (doc2GroupName || doc2Fullname || doc2DivisionShortName)))) && 'underline'
                               },
-                              ` (เอกสารแจ้งเตือนคุณภาพ ${document_code_num}) `,
+                              ` (เอกสารแจ้งเตือนคุณภาพ ${document_code_num}) ลงวันที่ `,
                               {
                                 text: input_tso_down_date ? input_tso_down_date : '____________',
                                 decoration: input_tso_down_date && 'underline'
@@ -9772,7 +10252,7 @@ export class EventService {
           },
 
           // ======== กรอบช่องเซ็นชื่อ =========
-          fn_3,
+          fn_3
           // {
           //   table: {
           //     widths: ['*', '*', '*'],
@@ -9920,6 +10400,19 @@ export class EventService {
         }
       }
 
+      if(dataToGenPdfList.length > 1){
+        const buffer = await this.getPdfBuffer(docDefinition) // แปลงเป็น Buffer แบบ Node.js
+
+        const fileNameEventNumber = event_nember || 'offspec_document';
+        const fileName = rdoc1Find?.document_code ? 
+          `${fileNameEventNumber}-${rdoc1Find?.document_code?.toString()?.padStart(2, '0') || ''}-${document_code_num == 2 ? group?.name || '' : 'TSO'}.pdf` :
+          `${fileNameEventNumber}.pdf`;
+        archive.append(buffer, {
+          // name: `offspec_${group_name}.pdf`
+          name: `${fileName}.pdf`
+        })
+      }
+      else{
       if (buff) {
         return new Promise<Buffer>((resolve, reject) => {
           const pdfDocGenerator = pdfMake.createPdf(docDefinition)
@@ -9928,12 +10421,33 @@ export class EventService {
           })
         })
       } else {
+          const fileNameEventNumber = event_nember || 'offspec_document';
+          const fileName = rdoc1Find?.document_code ? 
+            `${fileNameEventNumber}-${rdoc1Find?.document_code?.toString()?.padStart(2, '0') || ''}-${document_code_num == 2 ? group?.name || '' : 'TSO'}.pdf` :
+            `${fileNameEventNumber}.pdf`;
         const pdfDocGenerator = pdfMake.createPdf(docDefinition)
         pdfDocGenerator.getBuffer((buffer) => {
           res.setHeader('Content-Type', 'application/pdf')
-          res.setHeader('Content-Disposition', `attachment; filename=offspec_${id}.pdf`)
+          res.setHeader('Content-Disposition', `attachment; filename=${fileName}`)
           res.end(buffer)
         })
+      }
+      }
+
+      }
+      
+      if(dataToGenPdfList.length > 1){
+        if (buff) {
+          return await new Promise<Buffer>((resolve, reject) => {
+            const chunks: Buffer[] = []
+            archive.on('data', (chunk) => chunks.push(chunk))
+            archive.on('end', () => resolve(Buffer.concat(chunks)))
+            archive.on('error', (err) => reject(err))
+            archive.finalize()
+          })
+        } else {
+          await archive.finalize()
+        }
       }
     } else {
       let newArr = []
@@ -9942,9 +10456,7 @@ export class EventService {
       !!!buff && res.setHeader('Content-Disposition', 'attachment; filename=documents.zip')
       !!!buff && archive.pipe(res)
 
-      let getDocShipper = []
-      // จำลอง input: [ { userId, id } ]
-      const getDocShipper_shipcreate = await this.prisma.event_document.findMany({
+      let getDocShipper = await this.prisma.event_document.findMany({
         where: {
           ref_document: Number(id)
         },
@@ -9964,7 +10476,7 @@ export class EventService {
                   id: true,
                   name: true,
                   id_name: true,
-                  company_name: true,
+                  company_name: true
                 }
               },
               create_by_account: {
@@ -9990,13 +10502,18 @@ export class EventService {
           }
         }
       })
-      
-      if (getDocShipper_shipcreate?.length === 0) {
+
         const getDocShipper_tso_check = await this.prisma.event_document.findFirst({
           where: {
             id: Number(id)
           },
           include: {
+            event_document_action: {
+              include: {
+                create_by_account: true,
+                group: true
+              }
+            },
             group: {
               include: {
                 user_type: true
@@ -10004,9 +10521,34 @@ export class EventService {
             }
           }
         })
+      let mainEventDocument = getDocShipper_tso_check
+      if(mainEventDocument.ref_document){
+        mainEventDocument = await this.prisma.event_document.findFirst({
+          where: {
+            id: mainEventDocument.ref_document
+          },
+          include: {
+            event_document_action: {
+              include: {
+                create_by_account: true,
+                group: true
+              }
+            },
+            group: {
+              include: {
+                user_type: true
+              }
+            }
+          }
+        })
+      }
+      if (getDocShipper.length === 0) {
         const getDocShipper_re = await this.prisma.event_document.findMany({
           where: {
             event_runnumber_id: Number(getDocShipper_tso_check?.event_runnumber_id),
+            ref_document: {
+              not: null
+            },
             event_doc_master_id: 3
           },
           include: {
@@ -10025,7 +10567,7 @@ export class EventService {
                     id: true,
                     name: true,
                     id_name: true,
-                    company_name: true,
+                    company_name: true
                   }
                 },
                 create_by_account: {
@@ -10052,35 +10594,23 @@ export class EventService {
           }
         })
         getDocShipper = getDocShipper_re
-      } else {
-        getDocShipper = getDocShipper_shipcreate
       }
 
-      // let flag3 = false
-      const utCreate = getDocShipper?.[0]?.event_runnumber_id || -1
-      const utDoc2Create_ = await this.prisma.event_document.findFirst({ 
-        where:{
-          event_runnumber_id: utCreate,
-          event_doc_master_id: 2,
-          event_doc_status_id: {
-            not: 1
-          }
-        },
-       })
-       let flagDoc3 = !!utDoc2Create_ // true มี 3 ช่อง false มี 2 ช่อง
-      // event_runnumber_id
-      // ref_document
 
-      const inputList = getDocShipper?.map((gs: any) => {
+      const inputList = getDocShipper.map(gs => {
         let tsoFullname = ''
         let tsoDivisionShortName = ''
         let tsoSignature = ''
         let tsoDate: dayjs.Dayjs | undefined = undefined
         let tsoGroupName = ''
-        if(gs?.event_doc_master_id === 3){
-          if(!flagDoc3){
-            const tsoAcknowledgeAction = gs?.event_document_action?.find((action: any) => (action?.user_type_id === 1 || action?.user_type_id === 2) && action?.event_doc_status_id === 5)
-            if(tsoAcknowledgeAction){
+        const isShipperRefDoc1 = gs.event_doc_master_id === 3 && (gs.user_type_id === 3 || gs.user_type_id === 4) && gs.doc3_input_shipper_doc_quality == '1';
+        if (gs.event_doc_master_id === 3) {
+          if (isShipperRefDoc1) {
+            let tsoAcknowledgeAction: any = gs?.event_document_action?.find((action: any) => (action?.user_type_id === 1 || action?.user_type_id === 2) && action?.event_doc_status_id === 5)
+            if(!tsoAcknowledgeAction){
+              tsoAcknowledgeAction = mainEventDocument?.event_document_action?.find((action: any) => (action?.user_type_id === 1 || action?.user_type_id === 2) && action?.event_doc_status_id === 5)
+            }
+            if (tsoAcknowledgeAction) {
               tsoFullname = tsoAcknowledgeAction.create_by_account?.first_name && tsoAcknowledgeAction.create_by_account?.last_name ? `${tsoAcknowledgeAction.create_by_account?.first_name} ${tsoAcknowledgeAction.create_by_account?.last_name}` : ''
               tsoSignature = tsoAcknowledgeAction.create_by_account?.signature_base_64 || '' // แจ้งโดย
               // tsoDivisionShortName = tsoAcknowledgeAction.create_by_account?.account_manage?.find((account_manage: any) => account_manage?.division?.division_short_name)?.division?.division_short_name || '' // แจ้งโดย
@@ -10088,10 +10618,12 @@ export class EventService {
               tsoDate = dayjs(tsoAcknowledgeAction.create_date).locale('th')
               tsoGroupName = tsoAcknowledgeAction.group?.name || ''
             }
-          }
-          else{
-            const tsoSubmitAction = gs?.event_document_action?.find((action: any) => (action?.user_type_id === 1 || action?.user_type_id === 2) && action?.event_doc_status_id == 2)
-            if(tsoSubmitAction){
+          } else {
+            let tsoSubmitAction: any = gs?.event_document_action?.find((action: any) => (action?.user_type_id === 1 || action?.user_type_id === 2) && action?.event_doc_status_id == 2)
+            if(!tsoSubmitAction){
+              tsoSubmitAction = mainEventDocument?.event_document_action?.find((action: any) => (action?.user_type_id === 1 || action?.user_type_id === 2) && action?.event_doc_status_id === 5)
+            }
+            if (tsoSubmitAction) {
               tsoFullname = tsoSubmitAction.create_by_account?.first_name && tsoSubmitAction.create_by_account?.last_name ? `${tsoSubmitAction.create_by_account?.first_name} ${tsoSubmitAction.create_by_account?.last_name}` : ''
               tsoSignature = tsoSubmitAction.create_by_account?.signature_base_64 || '' // แจ้งโดย
               // tsoDivisionShortName = tsoSubmitAction.create_by_account?.account_manage?.find((account_manage: any) => account_manage?.division?.division_short_name)?.division?.division_short_name || '' // แจ้งโดย
@@ -10102,10 +10634,12 @@ export class EventService {
           }
         }
         return {
-          group_id: gs?.group_id,
-          group_name: gs?.group?.name,
-          groups: gs?.group,
-          id: gs?.id,
+          group_id: gs.group_id,
+          group_name: gs.group?.name,
+          groups: gs.group,
+          id: gs.id,
+          documentCode: gs.document_code,
+          isShipperRefDoc1,
           tsoFullname,
           tsoSignature,
           tsoDivisionShortName,
@@ -10115,10 +10649,10 @@ export class EventService {
       })
       // loop shipper
       for (let i = 0; i < inputList.length; i++) {
-        const {group_id, group_name, groups, id, tsoFullname, tsoSignature, tsoDivisionShortName, tsoDate, tsoGroupName} = inputList[i]
+        const {group_id, group_name, groups, id, tsoFullname, tsoSignature, tsoDivisionShortName, tsoDate, tsoGroupName, isShipperRefDoc1, documentCode} = inputList[i]
 
         let groupId = group_id
-        let targetGroup = groups
+        let targetGroup: any = groups
 
         const findRunnumber = await this.prisma.event_runnumber?.findFirst({
           where: {
@@ -10132,6 +10666,17 @@ export class EventService {
             event_document: {
               select: {
                 document_code: true,
+                ref_document: true,
+                create_date: true,
+                create_by_account: {
+                  include: {
+                    account_manage: {
+                      include: {
+                        group: true
+                      }
+                    }
+                  }
+                },
                 event_doc_master_id: true,
                 event_doc_status_id: true,
                 user_type_id: true,
@@ -10144,22 +10689,34 @@ export class EventService {
         const fDoc2 = findRunnumber?.event_document?.filter((f: any) => f?.event_doc_master_id === 2 && f?.event_doc_status_id != 1)
         const fDoc1 = findRunnumber?.event_document?.filter((f: any) => f?.event_doc_master_id === 1)
 
-        const document_code_num = fDoc2?.length > 0 ? 2 : 1
-        if(document_code_num == 1 && !flagDoc3) {
-          const shipperFromDoc1 = fDoc1.find(f => f.event_doc_status_id != 1 && f.user_type_id !== 1 && f.user_type_id !== 2)?.group
+        const rdoc1Find = await this.doc3Find(findRunnumber?.id, userId, null, group_id)
+
+        let document_code_num = 1
+        let fDocRef = []
+        if((isShipperRefDoc1 && fDoc1?.length > 0)){
+          fDocRef = fDoc1
+        }
+        else if(fDoc2?.length > 0){
+          fDocRef = fDoc2
+          document_code_num = 2
+        }
+        else{
+          fDocRef = fDoc1 || []
+        }
+        if (document_code_num == 1) {
+          const shipperFromDoc1 = fDoc1.find((f) => f.event_doc_status_id != 1 && f.user_type_id !== 1 && f.user_type_id !== 2)?.group
           targetGroup = shipperFromDoc1 || groups
           groupId = shipperFromDoc1?.id || group_id
         }
-        const document_code_arr = (fDoc2?.length > 0 ? fDoc2 : fDoc1 || [])?.find((f: any) => f?.group?.id === groupId)
-        const document_code = `${findRunnumber?.event_nember}/${document_code_arr?.document_code || ''}-${targetGroup?.name}`
 
         console.log('document_code_num : ', document_code_num)
-        console.log('document_code : ', document_code)
 
-        const rdoc1Find = await this.doc3Find(findRunnumber?.id, userId, null, group_id)
-
-        const document_code_doc3 = `${findRunnumber?.event_nember}/${rdoc1Find?.document_code || ''}-${targetGroup?.name}`
+        const event_nember = findRunnumber?.event_nember?.replaceAll('OSG', 'OSG3')
+        const document_code_doc3 = `${event_nember}-${documentCode ? `${documentCode?.toString()?.padStart(2, '0')}-${isShipperRefDoc1 ? 'TSO' : targetGroup?.name || group_name}` : 'Auto Gen'}`
         console.log('document_code_doc3 : ', document_code_doc3)
+
+        const document_code_arr = fDocRef.find((f: any) => f?.group?.id === groupId)
+        const document_code = document_code_arr ? `${findRunnumber?.event_nember?.replaceAll('OSG', document_code_num == 2 ? 'OSG2' : 'OSG1')}-${document_code_arr?.document_code?.toString()?.padStart(2, '0') || '……'}-${document_code_num == 2 ? targetGroup?.name || '' : 'TSO'}` : document_code_doc3
 
         const event_document_action = rdoc1Find?.event_document_action
 
@@ -10169,27 +10726,28 @@ export class EventService {
         const toFullname = toAction?.event_doc_status_id !== 1 && toAction?.event_doc_status_id !== 2 && toAction?.create_by_account?.first_name && toAction?.create_by_account?.last_name ? `${toAction?.create_by_account?.first_name} ${toAction?.create_by_account?.last_name}` : ''
 
         const userType_ = toAction?.group?.user_type_id // (userType_ === 3 ? ' Shipper' : "")
-        const toCompany = (toAction?.group?.name && toAction?.group?.name + (userType_ === 3 ? ' Shipper' : "")) || ''
+        const toCompany = (toAction?.group?.name && toAction?.group?.name + (userType_ === 3 ? ' Shipper' : '')) || ''
         const toDate = dayjs(toAction?.create_date).locale('th')
         const toSignature = (toAction?.event_doc_status_id !== 1 && toAction?.event_doc_status_id !== 2 && toAction?.create_by_account?.signature_base_64) || '' //
 
         // ---- create runnumber
-        const fromFullnameH = rdoc1Find?.create_by_account?.account_manage?.[0].group?.name || ''
-        const fromFullname = rdoc1Find?.create_by_account?.first_name && rdoc1Find?.create_by_account?.last_name ? `${rdoc1Find?.create_by_account?.first_name} ${rdoc1Find?.create_by_account?.last_name}` : ''
+        const mainDoc = document_code_num == 2 ? (findRunnumber.event_document.find(event_document => event_document.event_doc_master_id === 3 && !event_document.ref_document) || rdoc1Find) : rdoc1Find
+        const createByAccount = mainDoc?.create_by_account
+        const fromFullnameH = createByAccount?.account_manage?.[0].group?.name || ''
+        const fromFullname = createByAccount?.first_name && createByAccount?.last_name ? `${createByAccount?.first_name} ${createByAccount?.last_name}` : ''
         // const fromCompany = rdoc1Find?.user_type_id !== 3 ? 'บริษัท ปตท.จำกัด (มหาชน)' : rdoc1Find?.group?.company_name || ''
-        const fromCompany = rdoc1Find?.create_by_account?.account_manage?.[0]?.user_type_id === 3 ? `${(rdoc1Find?.group?.name || '')} Shipper` : rdoc1Find?.create_by_account?.account_manage?.[0]?.user_type_id === 4 ? (rdoc1Find?.group?.name || '') : 'PTT TSO'
-        const fromSignature = rdoc1Find?.create_by_account?.signature_base_64 || '' //
+        const fromCompany = createByAccount?.account_manage?.[0]?.user_type_id === 3 ? `${mainDoc?.group?.name || ''} Shipper` : createByAccount?.account_manage?.[0]?.user_type_id === 4 ? mainDoc?.group?.name || '' : 'PTT TSO'
+        const fromSignature = createByAccount?.signature_base_64 || '' //
 
-        const fromDate = dayjs(rdoc1Find?.create_date).locale('th')
+        const fromDate = dayjs(mainDoc?.create_date).locale('th')
 
-        const event_nember = rdoc1Find?.event_runnumber?.event_nember
         const event_doc_status = rdoc1Find?.event_doc_status?.id // 3 accept, 4 reject, 5 Acknowledge
         const event_runnumber = dayjs(rdoc1Find?.event_date).locale('th')
 
         const input_shipper_doc_number = rdoc1Find?.doc3_input_shipper_doc_number
         const input_shipper_doc_quality = rdoc1Find?.doc3_input_shipper_doc_quality
         const input_shipper_down_date =
-          rdoc1Find?.doc3_input_shipper_down_date && `${dayjs(rdoc1Find?.doc3_input_shipper_down_date).locale('th').format('DD')} / ${dayjs(rdoc1Find?.doc3_input_shipper_down_date).locale('th').format('MMM')} ${dayjs(rdoc1Find?.doc3_input_shipper_down_date).locale('th').format('BBBB')}`
+          rdoc1Find?.doc3_input_shipper_down_date && `${dayjs(rdoc1Find?.doc3_input_shipper_down_date).locale('th').format('DD')} / ${dayjs(rdoc1Find?.doc3_input_shipper_down_date).locale('th').format('MMM')} / ${dayjs(rdoc1Find?.doc3_input_shipper_down_date).locale('th').format('BBBB')}`
         const input_shipper_time_event_end_date =
           rdoc1Find?.doc3_input_shipper_time_event_end_date &&
           `${dayjs(rdoc1Find?.doc3_input_shipper_time_event_end_date).locale('th').format('DD')} / ${dayjs(rdoc1Find?.doc3_input_shipper_time_event_end_date).locale('th').format('MMM')} / ${dayjs(rdoc1Find?.doc3_input_shipper_time_event_end_date).locale('th').format('BBBB')}`
@@ -10203,275 +10761,105 @@ export class EventService {
           rdoc1Find?.doc3_input_tso_disapeared_date && `${dayjs(rdoc1Find?.doc3_input_tso_disapeared_date).locale('th').format('DD')} / ${dayjs(rdoc1Find?.doc3_input_tso_disapeared_date).locale('th').format('MMM')} / ${dayjs(rdoc1Find?.doc3_input_tso_disapeared_date).locale('th').format('BBBB')}`
         const input_tso_disapeared_time = rdoc1Find?.doc3_input_tso_disapeared_time
         const input_tso_doc_number = rdoc1Find?.doc3_input_tso_doc_number
-        const input_tso_down_date = rdoc1Find?.doc3_input_tso_down_date && `${dayjs(rdoc1Find?.doc3_input_tso_down_date).locale('th').format('DD')} / ${dayjs(rdoc1Find?.doc3_input_tso_down_date).locale('th').format('MMM')} ${dayjs(rdoc1Find?.doc3_input_tso_down_date).locale('th').format('BBBB')}`
+        const input_tso_down_date = rdoc1Find?.doc3_input_tso_down_date && `${dayjs(rdoc1Find?.doc3_input_tso_down_date).locale('th').format('DD')} / ${dayjs(rdoc1Find?.doc3_input_tso_down_date).locale('th').format('MMM')} / ${dayjs(rdoc1Find?.doc3_input_tso_down_date).locale('th').format('BBBB')}`
         const input_notifyby = rdoc1Find?.doc3_input_notifyby
         const input_shipper_cpn_name = rdoc1Find?.doc3_input_shipper_cpn_name
 
         const longdo_dict = rdoc1Find?.longdo_dict || '' //สำเนา
 
-        const fn_3 = flagDoc3 ? {
-                table: {
-                  widths: ['*', '*', '*'],
-                  body: [
-                    [
-                      {
-                        stack: [
-                          (rdoc1Find?.user_type_id === 2 || rdoc1Find?.user_type_id === 1)
-                            ? {
-                                text: `แจ้งโดย (PTT TSO)`
-                              }
-                            : fromSignature
-                              ? {
-                                  columns: [
-                                    {
-                                      text: 'แจ้งโดย ',
-                                      width: 'auto',
-                                      alignment: 'right'
-                                    },
-                                    {
-                                      image: fromSignature, // base64 หรือ path
-                                      width: 50,
-                                      alignment: 'center'
-                                    },
-                                    {
-                                      text: '',
-                                      width: 'auto',
-                                      alignment: 'left'
-                                    }
-                                  ],
-                                  columnGap: 5, // ระยะห่างระหว่างวงเล็บกับภาพ
-                                  margin: [0, 2, 0, 5] // ปรับระยะรอบภาพ
-                                }
-                              : {
-                                  text: `แจ้งโดย `
-                                },
-  
-                          {
-                            text: fromFullnameH ? `( ${fromFullnameH} )` : `(                                   )`
-                          },
-                          {
-                            text: `หน่วยงาน ${fromCompany}`
-                          },
-                          {
-                            text: `วันที่เดือนปี: ${fromDate.format('DD')} / ${fromDate.format('MM')} / ${fromDate.format('BB')}`
-                          },
-                          {
-                            text: `เวลา : ${fromDate.format('HH:mm')} น.`
-                          }
-                        ],
-                        margin: [5, 5, 5, 5]
-                      },
-                      {
-                        stack: [
-                          tsoSignature && tsoFullname
-                            ? {
-                                columns: [
-                                  {
-                                    text: 'รับทราบโดย',
-                                    width: 'auto',
-                                    alignment: 'right'
-                                  },
-                                  {
-                                    image: tsoSignature, // base64 หรือ path
-                                    width: 50,
-                                    alignment: 'center'
-                                  },
-                                  {
-                                    text: '',
-                                    width: 'auto',
-                                    alignment: 'left'
-                                  }
-                                ],
-                                columnGap: 5, // ระยะห่างระหว่างวงเล็บกับภาพ
-                                margin: [0, 2, 0, 5] // ปรับระยะรอบภาพ
-                              }
-                            : {
-                                text: `รับทราบโดย`
-                              },
-                          {
-                            text: tsoGroupName && tsoFullname ? `( ${tsoGroupName} )` : `(                                   )`
-                          },
-                          {
-                            text: `หน่วยงาน ${tsoDivisionShortName}`
-                          },
-                          {
-                            text: `วันที่เดือนปี: ${!!!tsoFullname ? ' ' : tsoDate.format('DD')} / ${!!!tsoFullname ? ' ' : tsoDate.format('MM')} / ${!!!tsoFullname ? ' ' : tsoDate.format('BB')}`
-                          },
-                          {
-                            text: `เวลา : ${!!!tsoFullname ? ' ' : tsoDate.format('HH:mm')} น.`
-                          }
-                        ],
-                        margin: [5, 5, 5, 5]
-                      },
-                      {
-                        stack: [
-                          ...(
-                            toSignature && toFullname ? [
-                              {
-                                columns: [
-                                  {
-                                    text: 'รับทราบโดย',
-                                    width: 'auto',
-                                    alignment: 'right'
-                                  },
-                                  {
-                                    image: toSignature, // base64 หรือ path
-                                    width: 50,
-                                    alignment: 'center'
-                                  },
-                                  {
-                                    text: '',
-                                    width: 'auto',
-                                    alignment: 'left'
-                                  }
-                                ],
-                                columnGap: 5, // ระยะห่างระหว่างวงเล็บกับภาพ
-                                margin: [0, 2, 0, 5] // ปรับระยะรอบภาพ
-                              }
-                            ]
-                            :
-                            toFullname ?
-                            [
-                              {
-                                text: `รับทราบโดย`
-                              },
-                            ]
-                            :
-                            [
-                          {
-                            text: `รับทราบโดย`
-                          },
-                          {
-                            text: `…………………………………………`
-                          },
-                            ]),
-                          {
-                            text: toGroupName && toFullname ? `( ${toGroupName} )` : `(                                   )`
-                          },
-                          {
-                            text: toCompany ? `หน่วยงาน ${toCompany}` : `หน่วยงาน ………………………………………`
-                          },
-                          {
-                            text: toFullname && toDate && toDate.isValid() ? `วันที่เดือนปี: ${toDate.format('DD')} / ${toDate.format('MM')} / ${toDate.format('BB')}` : `วันที่เดือนปี : ………/…………/…………`
-                          },
-                          {
-                            text: toFullname && toDate && toDate.isValid() ? `${toDate.format('HH:mm')} น.` : `เวลา : ………………………………………`
-                          }
-                        ],
-                        margin: [5, 5, 5, 5]
-                      }
-                    ]
+        const fn_3 = document_code_num == 2
+          ? {
+              table: {
+                widths: ['*', '*', '*'],
+                body: [
+                  [
+                    {
+                      stack: this.pdfSignBlock({
+                        maxLineWidth: 140,
+                        label: 'แจ้งโดย',
+                        signature: fromSignature,
+                        // signature: rdoc1Find?.user_type_id === 2 || rdoc1Find?.user_type_id === 1 ? '' : fromSignature,
+                        // lineName: rdoc1Find?.user_type_id === 2 || rdoc1Find?.user_type_id === 1 ? 'PTT TSO' : '',
+                        name: fromFullname,
+                        company: fromCompany,
+                        timeText: fromDate.format('HH:mm'),
+                        dateText: `${fromDate.format('DD')} / ${fromDate.format('MM')} / ${fromDate.format('BBBB')}`
+                      }),
+                      margin: [5, 5, 5, 5]
+                    },
+                    {
+                      stack: this.pdfSignBlock({
+                        maxLineWidth: 140,
+                        label: 'รับทราบโดย',
+                        signature: tsoSignature && tsoFullname ? tsoSignature : '',
+                        // lineName: tsoFullname,
+                        name: tsoGroupName && tsoFullname ? tsoFullname : '',
+                        company: tsoDivisionShortName,
+                        timeText: tsoFullname && tsoDate?.isValid() ? tsoDate.format('HH:mm') : ' ',
+                        dateText: tsoFullname && tsoDate?.isValid() ? `${tsoDate.format('DD')} / ${tsoDate.format('MM')} / ${tsoDate.format('BBBB')}` : ' '
+                      }),
+                      margin: [5, 5, 5, 5]
+                    },
+                    {
+                      stack: this.pdfSignBlock({
+                        maxLineWidth: 140,
+                        label: 'รับทราบโดย',
+                        signature: toSignature && toFullname ? toSignature : '',
+                        // lineName: toFullname,
+                        name: toGroupName && toFullname ? toFullname : '',
+                        company: toCompany,
+                        timeText: toFullname && toDate && toDate.isValid() ? toDate.format('HH:mm') : '',
+                        dateText: toFullname && toDate && toDate.isValid() ? `${toDate.format('DD')} / ${toDate.format('MM')} / ${toDate.format('BBBB')}` : ''
+                      }),
+                      margin: [5, 5, 5, 5]
+                    }
                   ]
-                },
-                layout: {
-                  hLineWidth: () => 0.5,
-                  vLineWidth: () => 0.5
-                },
-                margin: [0, 0, 0, 0]
-              } :{
-                table: {
-                  widths: ['*', '*'],
-                  body: [
-                    [
-                      {
-                        stack: [
-                          (rdoc1Find?.user_type_id === 2 || rdoc1Find?.user_type_id === 1)
-                            ? {
-                                text: `แจ้งโดย (PTT TSO)`
-                              }
-                            : fromSignature
-                              ? {
-                                  columns: [
-                                    {
-                                      text: 'แจ้งโดย ',
-                                      width: 'auto',
-                                      alignment: 'right'
-                                    },
-                                    {
-                                      image: fromSignature, // base64 หรือ path
-                                      width: 50,
-                                      alignment: 'center'
-                                    },
-                                    {
-                                      text: '',
-                                      width: 'auto',
-                                      alignment: 'left'
-                                    }
-                                  ],
-                                  columnGap: 5, // ระยะห่างระหว่างวงเล็บกับภาพ
-                                  margin: [0, 2, 0, 5] // ปรับระยะรอบภาพ
-                                }
-                              : {
-                                  text: `แจ้งโดย `
-                                },
-  
-                          {
-                            text: fromFullnameH ? `( ${fromFullnameH} )` : `(                                   )`
-                          },
-                          {
-                            text: `หน่วยงาน ${fromCompany}`
-                          },
-                          {
-                            text: `วันที่เดือนปี: ${fromDate.format('DD')} / ${fromDate.format('MM')} / ${fromDate.format('BB')}`
-                          },
-                          {
-                            text: `เวลา : ${fromDate.format('HH:mm')} น.`
-                          }
-                        ],
-                        margin: [5, 5, 5, 5]
-                      },
-                      {
-                        stack: [
-                          tsoSignature
-                            ? {
-                                columns: [
-                                  {
-                                    text: 'รับทราบโดย',
-                                    width: 'auto',
-                                    alignment: 'right'
-                                  },
-                                  {
-                                    image: tsoSignature, // base64 หรือ path
-                                    width: 50,
-                                    alignment: 'center'
-                                  },
-                                  {
-                                    text: '',
-                                    width: 'auto',
-                                    alignment: 'left'
-                                  }
-                                ],
-                                columnGap: 5, // ระยะห่างระหว่างวงเล็บกับภาพ
-                                margin: [0, 2, 0, 5] // ปรับระยะรอบภาพ
-                              }
-                            : {
-                                text: (tsoFullname || tsoSignature || tsoDivisionShortName || (tsoDate && tsoDate.isValid())) ? 'รับทราบโดย (PTT TSO)' : 'รับทราบโดย',
-                              },
-                          {
-                            text: tsoFullname ? `( ${tsoFullname} )` : `(                                   )`
-                          },
-                          {
-                            text: `หน่วยงาน ${tsoDivisionShortName}`
-                          },
-                          {
-                            text: `วันที่เดือนปี: ${tsoDate && tsoDate.isValid() ? `${tsoDate.format('DD')} / ${tsoDate.format('MM')} / ${tsoDate.format('BB')}` : '  /   /  '}`
-                          },
-                          {
-                            text: `เวลา : ${tsoDate && (tsoDate.isValid() ? tsoDate.format('HH:mm') : ' ') || " "} น.`
-                          }
-                        ],
-                        margin: [5, 5, 5, 5]
-                      },
-                    
-                    ]
+                ]
+              },
+              layout: {
+                hLineWidth: () => 0.5,
+                vLineWidth: () => 0.5
+              },
+              margin: [0, 0, 0, 0]
+            }
+          : {
+              table: {
+                widths: ['*', '*'],
+                body: [
+                  [
+                    {
+                      stack: this.pdfSignBlock({
+                        label: 'แจ้งโดย',
+                        signature: rdoc1Find?.user_type_id === 2 || rdoc1Find?.user_type_id === 1 ? '' : fromSignature,
+                        // lineName: rdoc1Find?.user_type_id === 2 || rdoc1Find?.user_type_id === 1 ? 'PTT TSO' : '',
+                        name: fromFullname,
+                        company: fromCompany,
+                        timeText: fromDate.format('HH:mm'),
+                        dateText: `${fromDate.format('DD')} / ${fromDate.format('MM')} / ${fromDate.format('BBBB')}`
+                      }),
+                      margin: [5, 5, 5, 5]
+                    },
+                    {
+                      stack: this.pdfSignBlock({
+                        label: 'รับทราบโดย',
+                        signature: tsoSignature,
+                        // lineName: !tsoSignature && (tsoFullname || tsoDivisionShortName || (tsoDate && tsoDate.isValid())) ? 'PTT TSO' : '',
+                        name: tsoFullname,
+                        company: tsoDivisionShortName,
+                        timeText: tsoDate && tsoDate.isValid() ? tsoDate.format('HH:mm') : ' ',
+                        dateText: tsoDate && tsoDate.isValid() ? `${tsoDate.format('DD')} / ${tsoDate.format('MM')} / ${tsoDate.format('BBBB')}` : ' '
+                      }),
+                      margin: [5, 5, 5, 5]
+                    }
                   ]
-                },
-                layout: {
-                  hLineWidth: () => 0.5,
-                  vLineWidth: () => 0.5
-                },
-                margin: [0, 0, 0, 0]
-              }
+                ]
+              },
+              layout: {
+                hLineWidth: () => 0.5,
+                vLineWidth: () => 0.5
+              },
+              margin: [0, 0, 0, 0]
+            }
 
         ;(pdfMake as any).vfs = vfs
         const fonts = {
@@ -10501,7 +10889,7 @@ export class EventService {
                       alignment: 'right'
                     },
                     {
-                      text: `วันเดือนปีเอกสาร: ……${event_runnumber.format('DD')}…/……${event_runnumber.format('MMM')}……${event_runnumber.format('BBBB')}…………`,
+                      text: `วันเดือนปีเอกสาร: ……${event_runnumber.format('DD')}…/…${event_runnumber.format('MMM')}…/…${event_runnumber.format('BBBB')}…………`,
                       fontSize: 12,
                       alignment: 'right'
                     }
@@ -10789,7 +11177,7 @@ export class EventService {
             },
 
             // ======== กรอบช่องเซ็นชื่อ =========
-            fn_3,
+            fn_3
             // {
             //   table: {
             //     widths: ['*', '*'],
@@ -10893,7 +11281,6 @@ export class EventService {
             //   },
             //   margin: [0, 0, 0, 0]
             // }
-
 
             // {
             //   table: {
@@ -11021,7 +11408,6 @@ export class EventService {
             //   },
             //   margin: [0, 0, 0, 0]
             // }
-
           ],
           defaultStyle: {
             font: 'THSarabun',
@@ -11031,8 +11417,13 @@ export class EventService {
 
         const buffer = await this.getPdfBuffer(docDefinition) // แปลงเป็น Buffer แบบ Node.js
 
+        const fileNameEventNumber = event_nember || 'offspec_document';
+        const fileName = documentCode ? 
+          `${fileNameEventNumber}-${documentCode?.toString()?.padStart(2, '0') || ''}-${document_code_num == 1 ? 'TSO' : targetGroup?.name || group_name}.pdf` :
+          `${fileNameEventNumber}${i > 0 ? `(${i})` : ''}.pdf`;
         archive.append(buffer, {
-          name: `offspec_${targetGroup?.name || group_name}.pdf`
+          // name: `offspec_${targetGroup?.name || group_name}.pdf`
+          name: fileName,
         })
 
         // newArr.push({
@@ -11447,8 +11838,13 @@ export class EventService {
                   group_id: groupId
                 }
               }
+            },
+          ],
+          event_document_emer: {
+            some: {
+              OR: [{event_doc_master_id: {notIn: [309, 41]}}, {event_doc_status_id: {not: 1}}]
             }
-          ]
+          }
         }),
 
         event_nember: {
@@ -11699,15 +12095,15 @@ export class EventService {
     })
     // userTypeId
     // document39 document4
-    const frData = newData 
-      // (userTypeId === 3 || userTypeId === 4)
-      //   ? newData?.filter((f: any) => {
-      //       return (
-      //         f?.document39 !== null
-      //         // f?.document4.length !== 0
-      //       )
-      //     })
-        // : newData
+    const frData = newData
+    // (userTypeId === 3 || userTypeId === 4)
+    //   ? newData?.filter((f: any) => {
+    //       return (
+    //         f?.document39 !== null
+    //         // f?.document4.length !== 0
+    //       )
+    //     })
+    // : newData
 
     const calcLength = Math.abs(frData.length - newData.length)
 
@@ -11722,6 +12118,13 @@ export class EventService {
               event_document_emer: {
                 some: {
                   group_id: groupId
+                }
+              }
+            },
+            {
+              event_document_emer: {
+                some: {
+                  event_doc_status_id: {not: 1}
                 }
               }
             }
@@ -11777,8 +12180,10 @@ export class EventService {
 
       document41 = document4CkGen
         ? []
-        : event_document_emer?.filter(
-            (f: any) => f?.event_doc_master_id === 41 && f?.group_id === groupId // เป็น obj 1
+        : this.keepLatestVersion(
+            event_document_emer?.filter(
+              (f: any) => f?.event_doc_master_id === 41 && f?.group_id === groupId // เป็น obj 1
+            )
           )
 
       document5 = event_document_emer?.find(
@@ -11801,9 +12206,11 @@ export class EventService {
         (f: any) => f?.event_doc_master_id === 309 && f?.ref_document === null // เป็น [] shipper only สำหรับนับ
       )?.id
 
-      document41 = event_document_emer?.filter(
-        // (f: any) => f?.event_doc_master_id === 41 && f?.ref_document !== null // เป็น [] shipper only สำหรับนับ
-        (f: any) => f?.event_doc_master_id === 41
+      document41 = this.keepLatestVersion(
+        event_document_emer?.filter(
+          // (f: any) => f?.event_doc_master_id === 41 && f?.ref_document !== null // เป็น [] shipper only สำหรับนับ
+          (f: any) => f?.event_doc_master_id === 41
+        )
       )
       const document41TSOID_ =
         event_document_emer?.filter(
@@ -12092,12 +12499,12 @@ export class EventService {
     const doc_39_input_detail_incident = `เกิดความไม่สมดุลด้าน${doc39IrOrderText}อย่างรุนแรง และมีความเสี่ยงที่จะกระทบต่อความมั่นคงต่อระบบท่อส่งก๊าซฝั่ง ${zone} เนื่องจากมีการนำปริมาณก๊าซเข้าระบบ${doc39IrOrderText2}ปริมาณการใช้`
     const doc_39_input_date_time_of_the_incident = `วันที่ ${dayjs(gas_day).locale('th').format('DD MMM BBBB')} เวลา ${gas_hour > 9 ? gas_hour : '0' + gas_hour}:00`
     let valuePattern = '{Point} {Energy} หรือ {Volume} (Moment rate ที่มีการปรับ{Increase / Decrease Flow}เท่ากับ {Adj. Rate MMSCFD} หรือ {Adj. Rate MMSCFH}) วันที่/เวลาสั่งการ : วันที่ {Date} เวลา{Hour} น.'
-    let longdo_dict = null
-    let doc_39_input_note = "กรณีพื้นที่เกิดเหตุเป็นพื้นที่ให้บริการตาม TSO Code จะอ้างอิงการสั่งการจาก TSO Code ข้อที่ 8.10.1 เรื่องขั้นตอนการปฏิบัติงานในกรณีเหตุการณ์ไม่สมดุลอย่างรุนแรง (Difficult Day) และ 8.10.2 ขั้นตอนการดำเนินการในกรณีภาวะฉุกเฉิน"
+    let longdo_dict = 'ส่วนบริหารสัญญาระบบท่อส่งก๊าซ (บส.กตต.)'
+    let doc_39_input_note = 'กรณีพื้นที่เกิดเหตุเป็นพื้นที่ให้บริการตาม TSO Code จะอ้างอิงการสั่งการจาก TSO Code ข้อที่ 8.10.1 เรื่องขั้นตอนการปฏิบัติงานในกรณีเหตุการณ์ไม่สมดุลอย่างรุนแรง (Difficult Day) และ 8.10.2 ขั้นตอนการดำเนินการในกรณีภาวะฉุกเฉิน'
     let doc_39_input_expected_day_time = null
     let doc_39_template_history_id = null
 
-    if(template_id){
+    if (template_id) {
       const eventTemplate = await this.prisma.event_template.findFirst({
         where: {del_flag: false, id: Number(template_id)},
         include: {
@@ -12107,28 +12514,28 @@ export class EventService {
             orderBy: {
               id: 'desc'
             }
-          },
+          }
         },
         orderBy: {id: 'desc'}
       })
-      if(eventTemplate){
-        if(eventTemplate.event_template_history && eventTemplate.event_template_history.length > 0){
+      if (eventTemplate) {
+        if (eventTemplate.event_template_history && eventTemplate.event_template_history.length > 0) {
           doc_39_template_history_id = eventTemplate.event_template_history[0].id
         }
-        if(eventTemplate.template_data){
-          if(eventTemplate.template_data['doc_41_value_template_string']){
+        if (eventTemplate.template_data) {
+          if (eventTemplate.template_data['doc_41_value_template_string']) {
             valuePattern = eventTemplate.template_data['doc_41_value_template_string']
           }
-  
-          if(eventTemplate.template_data['longdo_dict']){
+
+          if (eventTemplate.template_data['longdo_dict']) {
             longdo_dict = eventTemplate.template_data['longdo_dict']
           }
-  
-          if(eventTemplate.template_data['doc_39_input_expected_day_time']){
+
+          if (eventTemplate.template_data['doc_39_input_expected_day_time']) {
             doc_39_input_expected_day_time = eventTemplate.template_data['doc_39_input_expected_day_time']
           }
-  
-          if(eventTemplate.template_data['doc_39_input_note']){
+
+          if (eventTemplate.template_data['doc_39_input_note']) {
             doc_39_input_note = eventTemplate.template_data['doc_39_input_note']
           }
         }
@@ -12138,27 +12545,26 @@ export class EventService {
 
     // 106 Emergency/Difficult Day
     const otherData = await this.prisma.group.findMany({
-      where:{
+      where: {
         user_type_id: 4,
         account_manage: {
-            some: {
-              account_role: {
-                some: {
-                  role: {
-                    menus_config:
-                      {
-                        some: {
-                          menus_id: 106,
-                          f_view: 1
-                        }
-                      }
+          some: {
+            account_role: {
+              some: {
+                role: {
+                  menus_config: {
+                    some: {
+                      menus_id: 106,
+                      f_view: 1
+                    }
                   }
                 }
               }
             }
           }
+        }
       },
-      select:{
+      select: {
         id: true
       }
     })
@@ -12245,11 +12651,11 @@ export class EventService {
 
           const value = valuePattern
             .replaceAll('{Point}', meterPoint)
-            .replaceAll('{Energy}', `${(e?.energyAdjust || e?.energyAdjust == 0) ? dcimal3(e?.energyAdjust) : '{Energy Adjustment}'} MMBTU`)
-            .replaceAll('{Volume}', `${(e?.volumeAdjust || e?.volumeAdjust == 0) ? dcimal6(e?.volumeAdjust) : '{Volume Adjustment}'} MMSCF`)
+            .replaceAll('{Energy}', `${e?.energyAdjust || e?.energyAdjust == 0 ? dcimal3(e?.energyAdjust) : '{Energy Adjustment}'} MMBTU`)
+            .replaceAll('{Volume}', `${e?.volumeAdjust || e?.volumeAdjust == 0 ? dcimal6(e?.volumeAdjust) : '{Volume Adjustment}'} MMSCF`)
             .replaceAll('{Increase / Decrease Flow}', doc_4_input_order_ir_id === 1 ? 'เพิ่ม' : 'ลด')
-            .replaceAll('{Adj. Rate MMSCFD}', `${(e?.volumeAdjustRate_mmscfd || e?.volumeAdjustRate_mmscfd == 0) ? dcimal6(e?.volumeAdjustRate_mmscfd) : '{Volume Adjustment Rate}'} MMSCFD`)
-            .replaceAll('{Adj. Rate MMSCFH}', `${(e?.volumeAdjustRate_mmscfh || e?.volumeAdjustRate_mmscfh == 0) ? e?.volumeAdjustRate_mmscfh : '{Volume Adjustment Rate}'} MMSCFH`)
+            .replaceAll('{Adj. Rate MMSCFD}', `${e?.volumeAdjustRate_mmscfd || e?.volumeAdjustRate_mmscfd == 0 ? dcimal6(e?.volumeAdjustRate_mmscfd) : '{Volume Adjustment Rate}'} MMSCFD`)
+            .replaceAll('{Adj. Rate MMSCFH}', `${e?.volumeAdjustRate_mmscfh || e?.volumeAdjustRate_mmscfh == 0 ? e?.volumeAdjustRate_mmscfh : '{Volume Adjustment Rate}'} MMSCFH`)
             .replaceAll('{Date}', dayjs(gas_day, 'YYYY-MM-DD').format('DD/MM/YYYY'))
             .replaceAll('{Hour}', e?.gas_hour)
 
@@ -12273,58 +12679,58 @@ export class EventService {
               volumeAdjustRate_mmscfd: e?.volumeAdjustRate_mmscfd || null,
               volumeAdjustRate_mmscfh: e?.volumeAdjustRate_mmscfh || null,
               gas_day: gas_day || null,
-              gas_hour: e?.gas_hour || null,
-            },
+              gas_hour: e?.gas_hour || null
+            }
           }
         }) || [],
       email_event_for_shipper: [],
       cc_email: []
     }
 
-    const calcSum_ = (data:any, key_:any) => {
-      const sumWithInitial = data.reduce(
-        (accumulator, currentValue) => accumulator + (currentValue?.tempValue?.[key_] || 0),
-        0,
-      );
+    const calcSum_ = (data: any, key_: any) => {
+      const sumWithInitial = data.reduce((accumulator, currentValue) => accumulator + (currentValue?.tempValue?.[key_] || 0), 0)
       return sumWithInitial
     }
 
-    const otherEnergyAdjust = calcSum_(doc4Data?.gas_shipper_41, "energyAdjust")
-    const otherVolumeAdjust = calcSum_(doc4Data?.gas_shipper_41, "volumeAdjust")
-    const otherVolumeAdjustRate_mmscfd = calcSum_(doc4Data?.gas_shipper_41, "volumeAdjustRate_mmscfd")
-    const otherVolumeAdjustRate_mmscfh = calcSum_(doc4Data?.gas_shipper_41, "volumeAdjustRate_mmscfh")
+    const otherEnergyAdjust = calcSum_(doc4Data?.gas_shipper_41, 'energyAdjust')
+    const otherVolumeAdjust = calcSum_(doc4Data?.gas_shipper_41, 'volumeAdjust')
+    const otherVolumeAdjustRate_mmscfd = calcSum_(doc4Data?.gas_shipper_41, 'volumeAdjustRate_mmscfd')
+    const otherVolumeAdjustRate_mmscfh = calcSum_(doc4Data?.gas_shipper_41, 'volumeAdjustRate_mmscfh')
     const value = valuePattern
-      .replaceAll('{Point}', doc4Data?.gas_shipper_41?.[0]?.tempValue?.meterPoint || "-")
-      .replaceAll('{Energy}', `${(otherEnergyAdjust || otherEnergyAdjust == 0) ? dcimal3(otherEnergyAdjust) : '{Energy Adjustment}'} MMBTU`)
-      .replaceAll('{Volume}', `${(otherVolumeAdjust || otherVolumeAdjust == 0) ? dcimal6(otherVolumeAdjust) : '{Volume Adjustment}'} MMSCF`)
+      .replaceAll('{Point}', doc4Data?.gas_shipper_41?.[0]?.tempValue?.meterPoint || '-')
+      .replaceAll('{Energy}', `${otherEnergyAdjust || otherEnergyAdjust == 0 ? dcimal3(otherEnergyAdjust) : '{Energy Adjustment}'} MMBTU`)
+      .replaceAll('{Volume}', `${otherVolumeAdjust || otherVolumeAdjust == 0 ? dcimal6(otherVolumeAdjust) : '{Volume Adjustment}'} MMSCF`)
       .replaceAll('{Increase / Decrease Flow}', doc_4_input_order_ir_id === 1 ? 'เพิ่ม' : 'ลด')
-      .replaceAll('{Adj. Rate MMSCFD}', `${(otherVolumeAdjustRate_mmscfd || otherVolumeAdjustRate_mmscfd == 0) ? dcimal6(otherVolumeAdjustRate_mmscfd) : '{Volume Adjustment Rate}'} MMSCFD`)
-      .replaceAll('{Adj. Rate MMSCFH}', `${(otherVolumeAdjustRate_mmscfh || otherVolumeAdjustRate_mmscfh == 0) ? dcimal6(otherVolumeAdjustRate_mmscfh) : '{Volume Adjustment Rate}'} MMSCFH`)
+      .replaceAll('{Adj. Rate MMSCFD}', `${otherVolumeAdjustRate_mmscfd || otherVolumeAdjustRate_mmscfd == 0 ? dcimal6(otherVolumeAdjustRate_mmscfd) : '{Volume Adjustment Rate}'} MMSCFD`)
+      .replaceAll('{Adj. Rate MMSCFH}', `${otherVolumeAdjustRate_mmscfh || otherVolumeAdjustRate_mmscfh == 0 ? dcimal6(otherVolumeAdjustRate_mmscfh) : '{Volume Adjustment Rate}'} MMSCFH`)
       .replaceAll('{Date}', dayjs(gas_day, 'YYYY-MM-DD').format('DD/MM/YYYY'))
       .replaceAll('{Hour}', doc4Data?.gas_shipper_41?.[0]?.tempValue?.gas_hour)
 
     let doc4DataOther = {
       ...doc4Data,
-      gas_shipper_41: (doc4Data?.gas_shipper_41?.length > 0 && otherData?.length > 0) ? [
-        ...doc4Data?.gas_shipper_41,
-        {
-          id: null, // ต้องใส่ ตอนเพิ่มครั้งแรกยังไม่มีจะเป็น null
-          ir: doc_4_input_order_ir_id, // 1 เพิ่ม, 2 ลด
-          io: doc_4_input_order_io_id, // 3 จุดส่งเข้า, 4 จุดส่งออก
-          iother: null, // 5 อื่นๆ ถ้าเลือก ir รน 1 - 4 ให้ null
-          // value: `${doc4Data?.gas_shipper_41?.[0]?.tempValue?.meterPoint || "-"} ${(calcSum_(doc4Data?.gas_shipper_41, "energyAdjust")) || '{Energy Adjustment}'} MMBTU หรือ ${(calcSum_(doc4Data?.gas_shipper_41, "volumeAdjust")) || '{Volume Adjustment}'} MMSCF (Moment rate ที่มีการปรับ${doc_4_input_order_ir_id === 1 ? 'เพิ่ม' : 'ลด'}เท่ากับ ${(calcSum_(doc4Data?.gas_shipper_41, "volumeAdjustRate_mmscfd")) || '{Volume Adjustment Rate MMSCFD}'} MMSCFD หรือ ${(calcSum_(doc4Data?.gas_shipper_41, "volumeAdjustRate_mmscfh")) || '{Volume Adjustment Rate MMSCFH} MMSCFH}'} MMSCFH) วันที่/เวลาสั่งการ : วันที่ ${dayjs(gas_day, 'YYYY-MM-DD').format('DD/MM/YYYY')} เวลา${doc4Data?.gas_shipper_41?.[0]?.tempValue?.gas_hour} น.`, // ปริมาณ .....
-          value: value, // ปริมาณ .....
-          more: null, // เพิ่มเติม
-          shipper: otherData?.map((o:any) => o?.id) || [], // other
-          file: [], // ไม่มีส่ง []
-        },
-      ]?.map((e:any) => {
-        delete e?.tempValue
-        return e
-      }) : (doc4Data?.gas_shipper_41 || [])?.map((e:any) => {
-        delete e?.tempValue
-        return e
-      })
+      gas_shipper_41:
+        doc4Data?.gas_shipper_41?.length > 0 && otherData?.length > 0
+          ? [
+              ...doc4Data?.gas_shipper_41,
+              {
+                id: null, // ต้องใส่ ตอนเพิ่มครั้งแรกยังไม่มีจะเป็น null
+                ir: doc_4_input_order_ir_id, // 1 เพิ่ม, 2 ลด
+                io: doc_4_input_order_io_id, // 3 จุดส่งเข้า, 4 จุดส่งออก
+                iother: null, // 5 อื่นๆ ถ้าเลือก ir รน 1 - 4 ให้ null
+                // value: `${doc4Data?.gas_shipper_41?.[0]?.tempValue?.meterPoint || "-"} ${(calcSum_(doc4Data?.gas_shipper_41, "energyAdjust")) || '{Energy Adjustment}'} MMBTU หรือ ${(calcSum_(doc4Data?.gas_shipper_41, "volumeAdjust")) || '{Volume Adjustment}'} MMSCF (Moment rate ที่มีการปรับ${doc_4_input_order_ir_id === 1 ? 'เพิ่ม' : 'ลด'}เท่ากับ ${(calcSum_(doc4Data?.gas_shipper_41, "volumeAdjustRate_mmscfd")) || '{Volume Adjustment Rate MMSCFD}'} MMSCFD หรือ ${(calcSum_(doc4Data?.gas_shipper_41, "volumeAdjustRate_mmscfh")) || '{Volume Adjustment Rate MMSCFH} MMSCFH}'} MMSCFH) วันที่/เวลาสั่งการ : วันที่ ${dayjs(gas_day, 'YYYY-MM-DD').format('DD/MM/YYYY')} เวลา${doc4Data?.gas_shipper_41?.[0]?.tempValue?.gas_hour} น.`, // ปริมาณ .....
+                value: value, // ปริมาณ .....
+                more: null, // เพิ่มเติม
+                shipper: otherData?.map((o: any) => o?.id) || [], // other
+                file: [] // ไม่มีส่ง []
+              }
+            ]?.map((e: any) => {
+              delete e?.tempValue
+              return e
+            })
+          : (doc4Data?.gas_shipper_41 || [])?.map((e: any) => {
+              delete e?.tempValue
+              return e
+            })
     }
 
     // energyAdjust
@@ -12466,6 +12872,7 @@ export class EventService {
   async doc39Create(payload: any, userId: any, generate?: any) {
     const {
       event_date,
+      event_doc_status_id,
 
       doc_39_input_date_time_of_the_incident,
       doc_39_input_incident,
@@ -12493,8 +12900,8 @@ export class EventService {
     const result = await this.prisma.$transaction(
       async (prisma) => {
         const newDate = getTodayNowAdd7()
-        const todayStart = getYearStartAdd7().toDate()
-        const todayEnd = getYearEndAdd7().toDate()
+        const todayStart = getTodayStartAdd7().toDate()
+        const todayEnd = getTodayEndAdd7().toDate()
 
         const group = await this.prisma.group.findFirst({
           where: {
@@ -12536,7 +12943,7 @@ export class EventService {
             }
           }
         })
-        const eventNumber = `${newDate.format('YYYY')}-EMER-${(eventNumberCount > 0 ? eventNumberCount + 1 : 1).toString().padStart(4, '0')}`
+        const eventNumber = `${newDate.format('YYYYMMDD')}-EMER-${(eventNumberCount > 0 ? eventNumberCount + 1 : 1).toString().padStart(2, '0')}`
 
         const createEventRunnumber = await prisma.event_runnumber_emer.create({
           data: {
@@ -12611,7 +13018,7 @@ export class EventService {
           event_doc_status: {
             connect: {
               // id: generate ? 6 : 2
-              id: generate ? 6 : 1
+              id: generate ? 6 : event_doc_status_id || 1
             }
           },
           group: {
@@ -12702,7 +13109,7 @@ export class EventService {
             event_doc_status: {
               connect: {
                 // id: generate ? 6 : 2
-                id: generate ? 6 : 1
+                id: generate ? 6 : event_doc_status_id || 1
               }
             },
             group: {
@@ -12731,7 +13138,7 @@ export class EventService {
         })
 
         // shipper multi create
-        
+
         const groupList = await this.prisma.group.findMany({
           where: {
             id: {
@@ -12744,7 +13151,7 @@ export class EventService {
           }
         })
         for (let iShipper = 0; iShipper < shipper.length; iShipper++) {
-          const shipperUserTypeId = groupList.find(group => group.id == shipper[iShipper])?.user_type_id
+          const shipperUserTypeId = groupList.find((group) => group.id == shipper[iShipper])?.user_type_id
           //
           const shipperCreate = {
             event_date: getTodayNowAdd7(event_date).toDate(),
@@ -12757,7 +13164,7 @@ export class EventService {
             event_doc_status: {
               connect: {
                 // id: generate ? 6 : 2
-                id: generate ? 6 : 1
+                id: generate ? 6 : event_doc_status_id || 1
               }
             },
             group: {
@@ -12826,7 +13233,7 @@ export class EventService {
               },
               event_doc_status: {
                 connect: {
-                  id: generate ? 6 : 2
+                  id: generate ? 6 : event_doc_status_id || 1
                 }
               },
               group: {
@@ -12948,6 +13355,7 @@ export class EventService {
       cc_email,
       event_date,
 
+      event_doc_status_id,
       generate,
       longdo_dict,
       doc_39_input_date_time_of_the_incident,
@@ -13004,26 +13412,63 @@ export class EventService {
               id: Number(id)
             },
             data: {
-              ...(doc_39_template_history_id && { doc_39_template_history_id: doc_39_template_history_id }),
-              event_doc_status_id: 2,
+              ...(doc_39_template_history_id && {doc_39_template_history_id: doc_39_template_history_id}),
+              event_doc_status_id: event_doc_status_id || 2,
               event_doc_emer_type_id,
               event_doc_emer_gas_tranmiss_id,
               event_doc_emer_gas_tranmiss_other
             }
           })
+
+          const docToGenCodeList = await prisma.event_document_emer.findMany({
+            where: {
+              ref_document: Number(id),
+              document_code: null
+            },
+            include:{
+              event_runnumber_emer: {
+                select: {
+                  id: true
+                }
+              },
+            }
+          })
+
+          if(docToGenCodeList.length > 0) {
+            const contractCodeCount = await prisma.event_document_emer.count({
+              where: {
+                event_runnumber_emer_id: docToGenCodeList[0].event_runnumber_emer?.id,
+                event_doc_master_id: 309,
+                document_code: {
+                  not: null
+                }
+              }
+            })
+
+            await Promise.all(docToGenCodeList.map(async (docToGenCode, index) => {
+              await prisma.event_document_emer.update({
+                where: {
+                  id: docToGenCode?.id
+                },
+                data: {
+                  document_code: contractCodeCount + (index + 1)
+                }
+              })
+            }))
+          }
           await prisma.event_document_emer.updateMany({
             where: {
               ref_document: Number(id)
             },
             data: {
-              event_doc_status_id: 2,
+              event_doc_status_id: event_doc_status_id || 2,
               //
               doc_39_input_date_time_of_the_incident: doc_39_input_date_time_of_the_incident || null,
               doc_39_input_incident: doc_39_input_incident || null,
               doc_39_input_detail_incident: doc_39_input_detail_incident || null,
               doc_39_input_expected_day_time: doc_39_input_expected_day_time || null,
               doc_39_input_note: doc_39_input_note || null,
-              ...(doc_39_template_history_id && { doc_39_template_history_id: doc_39_template_history_id }),
+              ...(doc_39_template_history_id && {doc_39_template_history_id: doc_39_template_history_id}),
 
               longdo_dict: longdo_dict || null
             }
@@ -13060,6 +13505,7 @@ export class EventService {
         const contractCodeCount = await prisma.event_document_emer.count({
           where: {
             event_runnumber_emer_id: getEventDocument?.event_runnumber_emer?.id,
+            event_doc_master_id: 309,
             document_code: {
               not: null
             }
@@ -13067,7 +13513,7 @@ export class EventService {
         })
 
         const draftMode = getEventDocument?.event_doc_status_id === 1 ? true : false
-       
+
         // -----
 
         const tsoCreate = {
@@ -13076,7 +13522,7 @@ export class EventService {
           doc_39_input_detail_incident: doc_39_input_detail_incident || null,
           doc_39_input_expected_day_time: doc_39_input_expected_day_time || null,
           doc_39_input_note: doc_39_input_note || null,
-          ...(doc_39_template_history_id && { doc_39_template_history_id: doc_39_template_history_id }),
+          ...(doc_39_template_history_id && {doc_39_template_history_id: doc_39_template_history_id}),
 
           longdo_dict: longdo_dict || null,
           event_date: getTodayNowAdd7(event_date).toDate(),
@@ -13092,7 +13538,7 @@ export class EventService {
           update_date_num: getTodayNowAdd7().unix(),
           update_by: Number(userId),
 
-          event_doc_status_id: 2 // draftMode | nomal
+          event_doc_status_id: event_doc_status_id || 2 // draftMode | nomal
         }
 
         const updateEventDocument = await prisma.event_document_emer.updateMany({
@@ -13102,7 +13548,6 @@ export class EventService {
           data: tsoCreate
         })
 
-        let draftNum = 0
         if (draftMode) {
           const shipOle = await prisma.event_document_emer.findMany({
             where: {
@@ -13116,14 +13561,13 @@ export class EventService {
             }
           })
           for (let isp = 0; isp < shipOle.length; isp++) {
-            
             await prisma.event_document_emer.updateMany({
               where: {
-                id: shipOle && shipOle?.[isp]?.id || -1
+                id: (shipOle && shipOle?.[isp]?.id) || -1
               },
               data: {
-                ...(doc_39_template_history_id && { doc_39_template_history_id: doc_39_template_history_id }),
-                event_doc_status_id: 2, // draftMode: 2,
+                ...(doc_39_template_history_id && {doc_39_template_history_id: doc_39_template_history_id}),
+                event_doc_status_id: event_doc_status_id || 2, // draftMode: 2,
                 document_code: contractCodeCount + (isp + 1)
               }
             })
@@ -13212,10 +13656,10 @@ export class EventService {
           })
           let nshipper = []
           for (let iShipper = 0; iShipper < shipper.length; iShipper++) {
-            const shipperUserTypeId = groupList.find(group => group.id == shipper[iShipper])?.user_type_id
-          
+            const shipperUserTypeId = groupList.find((group) => group.id == shipper[iShipper])?.user_type_id
+
             const shipperCreate = {
-              document_code: draftNum + contractCodeCount + (iShipper + 1),
+              document_code: contractCodeCount + (iShipper + 1),
               ref_document: getEventDocumentNew?.id,
               event_runnumber_emer: {
                 connect: {
@@ -13224,7 +13668,7 @@ export class EventService {
               },
               event_doc_status: {
                 connect: {
-                  id: 2
+                  id: event_doc_status_id || 2
                 }
               },
               group: {
@@ -13267,7 +13711,6 @@ export class EventService {
                 }
               }
             }
-            draftNum = draftNum + 1
 
             const createEventDocumentShipper = await prisma.event_document_emer.create({
               data: shipperCreate
@@ -13297,7 +13740,7 @@ export class EventService {
                 },
                 event_doc_status: {
                   connect: {
-                    id: 2
+                    id: event_doc_status_id || 2
                   }
                 },
                 group: {
@@ -13410,10 +13853,10 @@ export class EventService {
             }
           })
           for (let iShipper = 0; iShipper < nshipper.length; iShipper++) {
-            const shipperUserTypeId = groupList.find(group => group.id == nshipper[iShipper])?.user_type_id
+            const shipperUserTypeId = groupList.find((group) => group.id == nshipper[iShipper])?.user_type_id
             //
             const shipperCreate = {
-              document_code: draftNum + contractCodeCount + (iShipper + 1),
+              document_code: contractCodeCount + (iShipper + 1),
               ref_document: getEventDocumentNew?.id,
               event_runnumber_emer: {
                 connect: {
@@ -13422,7 +13865,7 @@ export class EventService {
               },
               event_doc_status: {
                 connect: {
-                  id: 2
+                  id: event_doc_status_id || 2
                 }
               },
               group: {
@@ -13465,7 +13908,6 @@ export class EventService {
                 }
               }
             }
-            draftNum = draftNum + 1
 
             const createEventDocumentShipper = await prisma.event_document_emer.create({
               data: shipperCreate
@@ -13495,7 +13937,7 @@ export class EventService {
                 },
                 event_doc_status: {
                   connect: {
-                    id: 2
+                    id: event_doc_status_id || 2
                   }
                 },
                 group: {
@@ -13627,7 +14069,9 @@ export class EventService {
       }
     })
 
+    if(event_doc_status_id != 1){
     await this.sendEmailCondition(result?.emailUse, findOnce, payload, 39, userId)
+    }
 
     return findOnce
   }
@@ -13670,7 +14114,7 @@ export class EventService {
     const groupId = group?.id
 
     const result =
-      (userTypeId === 3 || userTypeId === 4)
+      userTypeId === 3 || userTypeId === 4
         ? await this.prisma.event_document_emer.findFirst({
             where: {
               event_runnumber_emer_id: Number(id),
@@ -13802,7 +14246,7 @@ export class EventService {
                     },
                     where: {
                       user_type_id: {
-                        in: [3,4]
+                        in: [3, 4]
                       },
                       event_doc_master_id: 309
                     }
@@ -14141,6 +14585,7 @@ export class EventService {
         group: true,
         group_id: true,
         doc_39_input_date_time_of_the_incident: true,
+        document_code: true,
         event_runnumber_emer: {
           include: {
             event_doc_emer_type: true,
@@ -14247,6 +14692,11 @@ export class EventService {
       const emailNotificationData = await emailNotificationDAM(this.prisma, 34) // emailNotificationData?.subject subject: emailNotificationData?.subject || "", detail: emailNotificationData?.detail || "",
       const tsoMail = await emailGetpermissionEmailTSO(this.prisma, 106) // menus_id event 105 | (doc 1 2 3) Off-spec Gas 107 | (doc 3.9 4 5 6) Emergency/Difficult Day 106 | (doc 7 8) OFO 1013
 
+      const fileNameEventNumber = docId?.event_runnumber_emer?.event_nember?.replaceAll('EMER', 'EMER1') || 'emergency_difficult_day_document';
+      const fileName = docId?.document_code ? 
+        `${fileNameEventNumber}-${docId?.document_code?.toString()?.padStart(2, '0') || ''}-${docId?.group?.name || ''}.pdf` :
+        `${fileNameEventNumber}.pdf`;
+
       const originalData = {
         cc: null,
         header: header,
@@ -14265,7 +14715,8 @@ export class EventService {
           </ul>
         </div>
         `,
-        filename: 'emergency_difficult_day_document.pdf',
+        // filename: 'emergency_difficult_day_document.pdf',
+        filename: fileName,
         contentType: 'application/pdf'
       }
       await sendEmailProviderCustomDocs(originalData)
@@ -14274,7 +14725,7 @@ export class EventService {
     return findOnce
   }
 
-  async doc39PDF(id: any, userId: any, res: any, shipperIds?: any, buff?: any) {
+  async doc39PDF(id: any, userId: any, res: any, shipperIds?: any, buff?: any, previewDocument?: any) {
     const logoImage = `data:image/png;base64,${logoPtt}`
     const logoUsed = `data:image/png;base64,${used}`
     const logoNotUsed = `data:image/png;base64,${notUsed}`
@@ -14303,10 +14754,10 @@ export class EventService {
         }
       }
     })
-    const userTypeId = group?.user_type?.id
+    const userTypeId = previewDocument ? 3 : group?.user_type?.id
     const groupId = group?.id
     if (userTypeId === 3 || userTypeId === 4) {
-      const findRunnumber = await this.prisma.event_runnumber_emer?.findFirst({
+      const findRunnumber = previewDocument?.event_runnumber_emer ?? (await this.prisma.event_runnumber_emer?.findFirst({
         where: {
           event_document_emer: {
             some: {
@@ -14314,12 +14765,12 @@ export class EventService {
             }
           }
         }
-      })
-      const rdoc1Find = await this.doc39Find(findRunnumber?.id, userId, null, shipperIds)
+      }))
+      const rdoc1Find = previewDocument ?? (await this.doc39Find(findRunnumber?.id, userId, null, shipperIds))
       // rdoc1Find?.event_runnumber_emer
 
       const groupName = group?.name
-      const document_code_doc39 = `${findRunnumber?.event_nember}/${rdoc1Find?.document_code || ''}-${groupName}`
+      const document_code_doc39 = `${findRunnumber?.event_nember?.replaceAll('EMER', 'EMER1')}-${rdoc1Find?.document_code ? `${rdoc1Find?.document_code.toString().padStart(2, '0')}-${groupName}` : 'Auto Gen'}`
 
       const event_document_action = rdoc1Find?.event_document_emer_action
 
@@ -14329,7 +14780,7 @@ export class EventService {
 
       const toCompany = toAction?.group?.company_name || ''
       const userType_ = toAction?.group?.user_type_id // (userType_ === 3 ? ' Shipper' : "")
-      const toName = (toAction?.group?.name && toAction?.group?.name + (userType_ === 3 ? ' Shipper' : "")) || ''
+      const toName = (toAction?.group?.name && toAction?.group?.name + (userType_ === 3 ? ' Shipper' : '')) || ''
       const toDate = dayjs(toAction?.create_date).locale('th')
       const toSignature = (toAction?.event_doc_status_id !== 1 && toAction?.event_doc_status_id !== 2 && toAction?.event_doc_status_id !== 6 && toAction?.create_by_account?.signature_base_64) || '' //
 
@@ -14386,7 +14837,7 @@ export class EventService {
                     alignment: 'right'
                   },
                   {
-                    text: `วันเดือนปีเอกสาร: ……${event_runnumber.format('DD')}…/……${event_runnumber.format('MMM')}……${event_runnumber.format('BBBB')}…………`,
+                    text: `วันเดือนปีเอกสาร: ……${event_runnumber.format('DD')}…/…${event_runnumber.format('MMM')}…/…${event_runnumber.format('BBBB')}…………`,
                     fontSize: 12,
                     alignment: 'right'
                   }
@@ -14405,60 +14856,91 @@ export class EventService {
           },
 
           {
-            text: 'เอกสารแจ้งเหตุการณ์ฉุกเฉิน/เหตุการณ์ความไม่สมดุลอย่างรุนแรง 1',
+            text: [
+              {
+                text: 'เอกสารแจ้งเหตุการณ์ฉุกเฉิน/เหตุการณ์ความไม่สมดุลอย่างรุนแรง 1 ',
+                color: 'black'
+              },
+              {
+                text: '(เอกสารด่วน)',
+                color: 'red'
+              }
+            ],
             alignment: 'center',
             fontSize: 18,
             bold: true,
             margin: [0, 0, 0, 5]
           },
           {
-            text: '(เอกสารด่วน)',
+            text: 'เอกสารแจ้งเหตุการณ์ฉุกเฉิน/เหตุการณ์ความไม่สมดุลอย่างรุนแรง',
             alignment: 'center',
             fontSize: 18,
             bold: true,
-            margin: [0, 0, 0, 5],
-            color: 'red' // หรือใช้โค้ด HEX เช่น '#'
+            margin: [0, 0, 0, 5]
           },
 
+          // {
+          //   text: 'เอกสารแจ้งเหตุการณ์ฉุกเฉิน/เหตุการณ์ความไม่สมดุลอย่างรุนแรง 1',
+          //   alignment: 'center',
+          //   fontSize: 18,
+          //   bold: true,
+          //   margin: [0, 0, 0, 5]
+          // },
+          // {
+          //   text: '(เอกสารด่วน)',
+          //   alignment: 'center',
+          //   fontSize: 18,
+          //   bold: true,
+          //   margin: [0, 0, 0, 5],
+          //   color: 'red' // หรือใช้โค้ด HEX เช่น '#'
+          // },
+
           {
+            // แยกแต่ละตัวเลือกเป็น columns ย่อย เพื่อจัดรูป radio กับข้อความให้อยู่แนวเดียวกัน
+            // (pdfmake มักไม่จัดแนวรูปกับข้อความด้วย verticalAlignment ใน columns ตรง ๆ)
             columns: [
               {
-                width: 15,
-                image: event_doc_emer_type_id === 1 ? logoUsed : logoNotUsed, // แทนด้วย base64 string //event_doc_status
-                verticalAlignment: 'middle',
-                alignment: 'center',
-                fit: [12, 12]
-              },
-              {
-                text: [
+                width: '*',
+                columns: [
                   {
-                    text: 'เหตุการณ์ไม่สมดุลอย่างรุนแรง (Difficult Day) ',
+                    width: 15,
+                    image: event_doc_emer_type_id === 1 ? logoUsed : logoNotUsed,
+                    alignment: 'center',
+                    fit: [12, 12],
+                    margin: [0, 4, 0, 0] // ดันรูปลงให้กลางกับข้อความ fontSize 18
+                  },
+                  {
+                    width: '*',
+                    text: 'เหตุการณ์ไม่สมดุลอย่างรุนแรง (Difficult Day)',
                     bold: true,
-                    fontSize: 18
+                    fontSize: 18,
+                    margin: [5, 0, 0, 0]
                   }
                 ],
-                margin: [5, 0, 0, 0], // เว้นระยะจากรูป
-                alignment: 'left'
+                columnGap: 0
               },
               {
-                width: 15,
-                image: event_doc_emer_type_id === 2 ? logoUsed : logoNotUsed, // แทนด้วย base64 string //event_doc_status
-                verticalAlignment: 'middle',
-                alignment: 'center',
-                fit: [12, 12]
-              },
-              {
-                text: [
+                width: '*',
+                columns: [
                   {
-                    text: 'ภาวะฉุกเฉิน (Emergency) ',
+                    width: 15,
+                    image: event_doc_emer_type_id === 2 ? logoUsed : logoNotUsed,
+                    alignment: 'center',
+                    fit: [12, 12],
+                    margin: [0, 4, 0, 0]
+                  },
+                  {
+                    width: '*',
+                    text: 'ภาวะฉุกเฉิน (Emergency)',
                     bold: true,
-                    fontSize: 18
+                    fontSize: 18,
+                    margin: [5, 0, 0, 0]
                   }
                 ],
-                margin: [5, 0, 0, 0], // เว้นระยะจากรูป
-                alignment: 'left'
+                columnGap: 0
               }
             ],
+            columnGap: 8,
             margin: [0, 0, 0, 2]
           },
 
@@ -14520,77 +15002,91 @@ export class EventService {
                         margin: [0, 0, 0, 5]
                       },
                       {
+                        // แยกแต่ละตัวเลือกเป็น columns ย่อย + margin บนรูป เพื่อจัดแนวกับข้อความ
                         columns: [
                           {
-                            width: 15,
-                            image: event_doc_emer_gas_tranmiss_id === 1 ? logoUsed : logoNotUsed, // แทนด้วย base64 string //event_doc_status
-                            verticalAlignment: 'middle',
-                            alignment: 'center',
-                            fit: [12, 12]
-                          },
-                          {
-                            text: [
+                            width: '*',
+                            columns: [
                               {
+                                width: 15,
+                                image: event_doc_emer_gas_tranmiss_id === 1 ? logoUsed : logoNotUsed,
+                                alignment: 'center',
+                                fit: [12, 12],
+                                margin: [0, 2, 0, 0]
+                              },
+                              {
+                                width: '*',
                                 text: 'Onshore East',
-                                bold: true
+                                bold: true,
+                                margin: [5, 0, 0, 0]
                               }
                             ],
-                            margin: [5, 0, 0, 0], // เว้นระยะจากรูป
-                            alignment: 'left'
-                          },
-                          //
-                          {
-                            width: 15,
-                            image: event_doc_emer_gas_tranmiss_id === 2 ? logoUsed : logoNotUsed, // แทนด้วย base64 string
-                            verticalAlignment: 'middle',
-                            alignment: 'center',
-                            fit: [12, 12]
+                            columnGap: 0
                           },
                           {
-                            text: [
+                            width: '*',
+                            columns: [
                               {
+                                width: 15,
+                                image: event_doc_emer_gas_tranmiss_id === 2 ? logoUsed : logoNotUsed,
+                                alignment: 'center',
+                                fit: [12, 12],
+                                margin: [0, 2, 0, 0]
+                              },
+                              {
+                                width: '*',
                                 text: 'Onshore West',
-                                bold: true
+                                bold: true,
+                                margin: [5, 0, 0, 0]
                               }
                             ],
-                            margin: [5, 0, 0, 0], // เว้นระยะจากรูป
-                            alignment: 'left'
-                          },
-                          //
-                          {
-                            width: 15,
-                            image: event_doc_emer_gas_tranmiss_id === 3 ? logoUsed : logoNotUsed, // แทนด้วย base64 string
-                            verticalAlignment: 'middle',
-                            alignment: 'center',
-                            fit: [12, 12]
+                            columnGap: 0
                           },
                           {
-                            text: 'Onshore East - West',
-                            bold: true,
-                            margin: [5, 0, 0, 0], // เว้นระยะจากรูป
-                            alignment: 'left'
+                            width: '*',
+                            columns: [
+                              {
+                                width: 15,
+                                image: event_doc_emer_gas_tranmiss_id === 3 ? logoUsed : logoNotUsed,
+                                alignment: 'center',
+                                fit: [12, 12],
+                                margin: [0, 2, 0, 0]
+                              },
+                              {
+                                width: '*',
+                                text: 'Onshore East - West',
+                                bold: true,
+                                margin: [5, 0, 0, 0]
+                              }
+                            ],
+                            columnGap: 0
                           }
-                        ]
-                        // margin: [0, 0, 0, 2],
+                        ],
+                        columnGap: 4
                       },
 
                       {
                         columns: [
                           {
-                            width: 15,
-                            image: event_doc_emer_gas_tranmiss_id === 4 ? logoUsed : logoNotUsed, // แทนด้วย base64 string
-                            verticalAlignment: 'middle',
-                            alignment: 'center',
-                            fit: [12, 12]
-                          },
-                          {
-                            text: `Other: ${event_doc_emer_gas_tranmiss_other || ''}`,
-                            bold: true,
-                            margin: [5, 0, 0, 0], // เว้นระยะจากรูป
-                            alignment: 'left'
+                            width: 'auto',
+                            columns: [
+                              {
+                                width: 15,
+                                image: event_doc_emer_gas_tranmiss_id === 4 ? logoUsed : logoNotUsed,
+                                alignment: 'center',
+                                fit: [12, 12],
+                                margin: [0, 2, 0, 0]
+                              },
+                              {
+                                width: 'auto',
+                                text: `Other: ${event_doc_emer_gas_tranmiss_other || ''}`,
+                                bold: true,
+                                margin: [5, 0, 0, 0]
+                              }
+                            ],
+                            columnGap: 0
                           }
                         ]
-                        // margin: [0, 0, 0, 2],
                       }
                     ],
                     margin: [5, 5, 5, 5]
@@ -14616,7 +15112,7 @@ export class EventService {
                       {
                         text: 'ส่วนของผู้ให้บริการ',
                         bold: true,
-                        decoration: 'underline',
+                        // decoration: 'underline',
                         margin: [0, 0, 0, 5]
                       },
                       {
@@ -14713,8 +15209,8 @@ export class EventService {
                             // text: `${input_note}`,
                             text: [
                               {
-                                text: input_note ? input_note : '____________',
-                                decoration: input_note && 'underline',
+                                text: input_note ? " " + input_note : '____________',
+                                // decoration: input_note && 'underline',
                                 fontSize: 10
                               }
                             ]
@@ -14747,7 +15243,7 @@ export class EventService {
                       {
                         text: 'ส่วนของผู้ใช้บริการ / คู่สัญญาของผู้ใช้บริการ',
                         bold: true,
-                        decoration: 'underline',
+                        // decoration: 'underline',
                         margin: [0, 0, 0, 5]
                       },
                       {
@@ -14816,79 +15312,27 @@ export class EventService {
               body: [
                 [
                   {
-                    stack: [
-                      fromSignature
-                        ? {
-                            columns: [
-                              {
-                                text: 'แจ้งโดย ',
-                                width: 'auto',
-                                alignment: 'right'
-                              },
-                              {
-                                image: fromSignature, // base64 หรือ path
-                                width: 50,
-                                alignment: 'center'
-                              },
-                              {
-                                text: '',
-                                width: 'auto',
-                                alignment: 'left'
-                              }
-                            ],
-                            columnGap: 15, // ระยะห่างระหว่างวงเล็บกับภาพ
-                            margin: [0, 2, 0, 5] // ปรับระยะรอบภาพ
-                          }
-                        : {
-                            text: `แจ้งโดย`
-                          },
-                      {
-                        text: fromFullname ? `( ${fromFullname} )` : `(                                   )`
-                      },
-                      {
-                        // text: `หน่วยงาน ${fromCompany} (ผู้ให้บริการ)`
-                        text: `หน่วยงาน PTT TSO (ผู้ให้บริการ)`
-                      },
-                      {
-                        text: `เวลา : ${fromDate.format('HH:mm')} น. วันที่/เดือน/ปี: ${fromDate.format('DD')} / ${fromDate.format('MM')} / ${fromDate.format('BB')}`
-                      }
-                    ],
+                    stack: this.pdfSignBlock({
+                      label: 'แจ้งโดย',
+                      signature: fromSignature,
+                      name: fromFullname,
+                      company: 'PTT TSO',
+                      role: 'ผู้ให้บริการ',
+                      timeText: fromDate.format('HH:mm'),
+                      dateText: `${fromDate.format('DD')} / ${fromDate.format('MM')} / ${fromDate.format('BBBB')}`
+                    }),
                     margin: [5, 5, 5, 5]
                   },
                   {
-                    stack: [
-                      toSignature
-                        ? {
-                            columns: [
-                              {
-                                text: 'รับทราบโดย',
-                                width: 'auto',
-                                alignment: 'right'
-                              },
-                              {
-                                image: toSignature, // base64 หรือ path
-                                fit: [40, 40],
-                                margin: [0, 0, 0, 0],
-                                alignment: 'left'
-                              }
-                            ],
-                            columnGap: 5, // ระยะห่างระหว่างวงเล็บกับภาพ
-                            margin: [0, 2, 0, 5] // ปรับระยะรอบภาพ
-                          }
-                        : {
-                            text: `รับทราบโดย`
-                          },
-                      {
-                        text: toFullname ? `( ${toFullname} )` : `(                                   )`
-                      },
-                      {
-                        // text: `หน่วยงาน ${toCompany} (ผู้ใช้บริการ)`
-                        text: `หน่วยงาน ${toName} (ผู้ใช้บริการ)`
-                      },
-                      {
-                        text: `เวลา : ${toFullname && toDate.format('HH:mm')} น. วันที่/เดือน/ปี: ${toFullname && toDate.format('DD')} / ${toFullname && toDate.format('MM')} / ${toFullname && toDate.format('BB')}`
-                      }
-                    ],
+                    stack: this.pdfSignBlock({
+                      label: 'รับทราบโดย',
+                      signature: toFullname ? toSignature : '',
+                      name: toFullname,
+                      company: toFullname ? toName : '',
+                      role: 'ผู้ใช้บริการ',
+                      timeText: toFullname ? toDate.format('HH:mm') : '',
+                      dateText: toFullname ? `${toDate.format('DD')} / ${toDate.format('MM')} / ${toDate.format('BBBB')}` : ''
+                    }),
                     margin: [5, 5, 5, 5]
                   }
                 ]
@@ -14926,10 +15370,14 @@ export class EventService {
           })
         })
       } else {
+        const fileNameEventNumber = event_nember || 'emergency_difficult_day_document';
+        const fileName = rdoc1Find?.document_code ? 
+          `${fileNameEventNumber}-${rdoc1Find?.document_code?.toString()?.padStart(2, '0') || ''}-${groupName}.pdf` :
+          `${fileNameEventNumber}.pdf`;
         const pdfDocGenerator = pdfMake.createPdf(docDefinition)
         pdfDocGenerator.getBuffer((buffer) => {
           res.setHeader('Content-Type', 'application/pdf')
-          res.setHeader('Content-Disposition', `attachment; filename=offspec_${id}.pdf`)
+          res.setHeader('Content-Disposition', `attachment; filename=${fileName}`)
           res.end(buffer)
         })
       }
@@ -14979,7 +15427,7 @@ export class EventService {
         })
         const rdoc1Find = await this.doc39Find(findRunnumber?.id, userId, null, group_id)
 
-        const document_code_doc39 = `${findRunnumber?.event_nember}/${rdoc1Find?.document_code || ''}-${groups?.name}`
+        const document_code_doc39 = `${findRunnumber?.event_nember?.replaceAll('EMER', 'EMER1')}-${rdoc1Find?.document_code ? `${rdoc1Find?.document_code.toString().padStart(2, '0')}-${groups?.name}` : 'Auto Gen'}`
 
         const event_document_action = rdoc1Find?.event_document_emer_action
 
@@ -14991,7 +15439,7 @@ export class EventService {
 
         const toCompany = toAction?.group?.company_name || ''
         const userType_ = toAction?.group?.user_type_id // (userType_ === 3 ? ' Shipper' : "")
-        const toName = (toAction?.group?.name && toAction?.group?.name + (userType_ === 3 ? ' Shipper' : "")) || ''
+        const toName = (toAction?.group?.name && toAction?.group?.name + (userType_ === 3 ? ' Shipper' : '')) || ''
         const toDate = dayjs(toAction?.create_date).locale('th')
         const toSignature = (toAction?.event_doc_status_id !== 1 && toAction?.event_doc_status_id !== 2 && toAction?.event_doc_status_id !== 6 && toAction?.create_by_account?.signature_base_64) || '' //
 
@@ -15048,7 +15496,7 @@ export class EventService {
                       alignment: 'right'
                     },
                     {
-                      text: `วันเดือนปีเอกสาร: ……${event_runnumber.format('DD')}…/……${event_runnumber.format('MMM')}……${event_runnumber.format('BBBB')}…………`,
+                      text: `วันเดือนปีเอกสาร: ……${event_runnumber.format('DD')}…/…${event_runnumber.format('MMM')}…/…${event_runnumber.format('BBBB')}…………`,
                       fontSize: 12,
                       alignment: 'right'
                     }
@@ -15067,61 +15515,91 @@ export class EventService {
             },
 
             {
-              text: 'เอกสารแจ้งเหตุการณ์ฉุกเฉิน/เหตุการณ์ความไม่สมดุลอย่างรุนแรง 1',
-              alignment: 'center',
-              fontSize: 18,
-              bold: true,
-              margin: [0, 0, 0, 5]
-            },
+            text: [
+              {
+                text: 'เอกสารแจ้งเหตุการณ์ฉุกเฉิน/เหตุการณ์ความไม่สมดุลอย่างรุนแรง 1 ',
+                color: 'black'
+              },
+              {
+                text: '(เอกสารด่วน)',
+                color: 'red'
+              }
+            ],
+            alignment: 'center',
+            fontSize: 18,
+            bold: true,
+            margin: [0, 0, 0, 5]
+          },
+          {
+            text: 'เอกสารแจ้งเหตุการณ์ฉุกเฉิน/เหตุการณ์ความไม่สมดุลอย่างรุนแรง',
+            alignment: 'center',
+            fontSize: 18,
+            bold: true,
+            margin: [0, 0, 0, 5]
+          },
+
+            // {
+            //   text: 'เอกสารแจ้งเหตุการณ์ฉุกเฉิน/เหตุการณ์ความไม่สมดุลอย่างรุนแรง 1',
+            //   alignment: 'center',
+            //   fontSize: 18,
+            //   bold: true,
+            //   margin: [0, 0, 0, 5]
+            // },
+
+            // {
+            //   text: '(เอกสารด่วน)',
+            //   alignment: 'center',
+            //   fontSize: 18,
+            //   bold: true,
+            //   margin: [0, 0, 0, 5],
+            //   color: 'red' // หรือใช้โค้ด HEX เช่น '#'
+            // },
 
             {
-              text: '(เอกสารด่วน)',
-              alignment: 'center',
-              fontSize: 18,
-              bold: true,
-              margin: [0, 0, 0, 5],
-              color: 'red' // หรือใช้โค้ด HEX เช่น '#'
-            },
-
-            {
+              // แยกแต่ละตัวเลือกเป็น columns ย่อย เพื่อจัดรูป radio กับข้อความให้อยู่แนวเดียวกัน
               columns: [
                 {
-                  width: 15,
-                  image: event_doc_emer_type_id === 1 ? logoUsed : logoNotUsed, // แทนด้วย base64 string //event_doc_status
-                  verticalAlignment: 'middle',
-                  alignment: 'center',
-                  fit: [12, 12]
-                },
-                {
-                  text: [
+                  width: '*',
+                  columns: [
                     {
-                      text: 'เหตุการณ์ไม่สมดุลอย่างรุนแรง (Difficult Day) ',
+                      width: 15,
+                      image: event_doc_emer_type_id === 1 ? logoUsed : logoNotUsed,
+                      alignment: 'center',
+                      fit: [12, 12],
+                      margin: [0, 4, 0, 0]
+                    },
+                    {
+                      width: '*',
+                      text: 'เหตุการณ์ไม่สมดุลอย่างรุนแรง (Difficult Day)',
                       bold: true,
-                      fontSize: 18
+                      fontSize: 18,
+                      margin: [5, 0, 0, 0]
                     }
                   ],
-                  margin: [5, 0, 0, 0], // เว้นระยะจากรูป
-                  alignment: 'left'
+                  columnGap: 0
                 },
                 {
-                  width: 15,
-                  image: event_doc_emer_type_id === 2 ? logoUsed : logoNotUsed, // แทนด้วย base64 string //event_doc_status
-                  verticalAlignment: 'middle',
-                  alignment: 'center',
-                  fit: [12, 12]
-                },
-                {
-                  text: [
+                  width: '*',
+                  columns: [
                     {
-                      text: 'ภาวะฉุกเฉิน (Emergency) ',
+                      width: 15,
+                      image: event_doc_emer_type_id === 2 ? logoUsed : logoNotUsed,
+                      alignment: 'center',
+                      fit: [12, 12],
+                      margin: [0, 4, 0, 0]
+                    },
+                    {
+                      width: '*',
+                      text: 'ภาวะฉุกเฉิน (Emergency)',
                       bold: true,
-                      fontSize: 18
+                      fontSize: 18,
+                      margin: [5, 0, 0, 0]
                     }
                   ],
-                  margin: [5, 0, 0, 0], // เว้นระยะจากรูป
-                  alignment: 'left'
+                  columnGap: 0
                 }
               ],
+              columnGap: 8,
               margin: [0, 0, 0, 2]
             },
 
@@ -15185,75 +15663,88 @@ export class EventService {
                         {
                           columns: [
                             {
-                              width: 15,
-                              image: event_doc_emer_gas_tranmiss_id === 1 ? logoUsed : logoNotUsed, // แทนด้วย base64 string //event_doc_status
-                              verticalAlignment: 'middle',
-                              alignment: 'center',
-                              fit: [12, 12]
-                            },
-                            {
-                              text: [
+                              width: '*',
+                              columns: [
                                 {
+                                  width: 15,
+                                  image: event_doc_emer_gas_tranmiss_id === 1 ? logoUsed : logoNotUsed,
+                                  alignment: 'center',
+                                  fit: [12, 12],
+                                  margin: [0, 2, 0, 0]
+                                },
+                                {
+                                  width: '*',
                                   text: 'Onshore East',
-                                  bold: true
+                                  bold: true,
+                                  margin: [5, 0, 0, 0]
                                 }
                               ],
-                              margin: [5, 0, 0, 0], // เว้นระยะจากรูป
-                              alignment: 'left'
-                            },
-                            //
-                            {
-                              width: 15,
-                              image: event_doc_emer_gas_tranmiss_id === 2 ? logoUsed : logoNotUsed, // แทนด้วย base64 string
-                              verticalAlignment: 'middle',
-                              alignment: 'center',
-                              fit: [12, 12]
+                              columnGap: 0
                             },
                             {
-                              text: [
+                              width: '*',
+                              columns: [
                                 {
+                                  width: 15,
+                                  image: event_doc_emer_gas_tranmiss_id === 2 ? logoUsed : logoNotUsed,
+                                  alignment: 'center',
+                                  fit: [12, 12],
+                                  margin: [0, 2, 0, 0]
+                                },
+                                {
+                                  width: '*',
                                   text: 'Onshore West',
-                                  bold: true
+                                  bold: true,
+                                  margin: [5, 0, 0, 0]
                                 }
                               ],
-                              margin: [5, 0, 0, 0], // เว้นระยะจากรูป
-                              alignment: 'left'
-                            },
-                            //
-                            {
-                              width: 15,
-                              image: event_doc_emer_gas_tranmiss_id === 3 ? logoUsed : logoNotUsed, // แทนด้วย base64 string
-                              verticalAlignment: 'middle',
-                              alignment: 'center',
-                              fit: [12, 12]
+                              columnGap: 0
                             },
                             {
-                              text: 'Onshore East - West',
-                              bold: true,
-                              margin: [5, 0, 0, 0], // เว้นระยะจากรูป
-                              alignment: 'left'
+                              width: '*',
+                              columns: [
+                                {
+                                  width: 15,
+                                  image: event_doc_emer_gas_tranmiss_id === 3 ? logoUsed : logoNotUsed,
+                                  alignment: 'center',
+                                  fit: [12, 12],
+                                  margin: [0, 2, 0, 0]
+                                },
+                                {
+                                  width: '*',
+                                  text: 'Onshore East - West',
+                                  bold: true,
+                                  margin: [5, 0, 0, 0]
+                                }
+                              ],
+                              columnGap: 0
                             }
-                          ]
-                          // margin: [0, 0, 0, 2],
+                          ],
+                          columnGap: 4
                         },
 
                         {
                           columns: [
                             {
-                              width: 15,
-                              image: event_doc_emer_gas_tranmiss_id === 4 ? logoUsed : logoNotUsed, // แทนด้วย base64 string
-                              verticalAlignment: 'middle',
-                              alignment: 'center',
-                              fit: [12, 12]
-                            },
-                            {
-                              text: `Other: ${event_doc_emer_gas_tranmiss_other || ''}`,
-                              bold: true,
-                              margin: [5, 0, 0, 0], // เว้นระยะจากรูป
-                              alignment: 'left'
+                              width: 'auto',
+                              columns: [
+                                {
+                                  width: 15,
+                                  image: event_doc_emer_gas_tranmiss_id === 4 ? logoUsed : logoNotUsed,
+                                  alignment: 'center',
+                                  fit: [12, 12],
+                                  margin: [0, 2, 0, 0]
+                                },
+                                {
+                                  width: 'auto',
+                                  text: `Other: ${event_doc_emer_gas_tranmiss_other || ''}`,
+                                  bold: true,
+                                  margin: [5, 0, 0, 0]
+                                }
+                              ],
+                              columnGap: 0
                             }
                           ]
-                          // margin: [0, 0, 0, 2],
                         }
                       ],
                       margin: [5, 5, 5, 5]
@@ -15279,7 +15770,7 @@ export class EventService {
                         {
                           text: 'ส่วนของผู้ให้บริการ',
                           bold: true,
-                          decoration: 'underline',
+                          // decoration: 'underline',
                           margin: [0, 0, 0, 5]
                         },
                         {
@@ -15376,8 +15867,8 @@ export class EventService {
                               // text: `${input_note}`,
                               text: [
                                 {
-                                  text: input_note ? input_note : '____________',
-                                  decoration: input_note && 'underline',
+                                  text: input_note ? " " + input_note : '____________',
+                                  // decoration: input_note && 'underline',
                                   fontSize: 10
                                 }
                               ]
@@ -15410,7 +15901,7 @@ export class EventService {
                         {
                           text: 'ส่วนของผู้ใช้บริการ / คู่สัญญาของผู้ใช้บริการ',
                           bold: true,
-                          decoration: 'underline',
+                          // decoration: 'underline',
                           margin: [0, 0, 0, 5]
                         },
                         {
@@ -15479,79 +15970,27 @@ export class EventService {
                 body: [
                   [
                     {
-                      stack: [
-                        fromSignature
-                          ? {
-                              columns: [
-                                {
-                                  text: 'แจ้งโดย ',
-                                  width: 'auto',
-                                  alignment: 'right'
-                                },
-                                {
-                                  image: fromSignature, // base64 หรือ path
-                                  width: 50,
-                                  alignment: 'center'
-                                },
-                                {
-                                  text: '',
-                                  width: 'auto',
-                                  alignment: 'left'
-                                }
-                              ],
-                              columnGap: 15, // ระยะห่างระหว่างวงเล็บกับภาพ
-                              margin: [0, 2, 0, 5] // ปรับระยะรอบภาพ
-                            }
-                          : {
-                              text: `แจ้งโดย`
-                            },
-                        {
-                          text: fromFullname ? `( ${fromFullname} )` : `(                                   )`
-                        },
-                        {
-                          // text: `หน่วยงาน ${fromCompany} (ผู้ให้บริการ)`
-                          text: `หน่วยงาน PTT TSO (ผู้ให้บริการ)`
-                        },
-                        {
-                          text: `เวลา : ${fromDate.format('HH:mm')} น. วันที่/เดือน/ปี: ${fromDate.format('DD')} / ${fromDate.format('MM')} / ${fromDate.format('BB')}`
-                        }
-                      ],
+                      stack: this.pdfSignBlock({
+                        label: 'แจ้งโดย',
+                        signature: fromSignature,
+                        name: fromFullname,
+                        company: 'PTT TSO',
+                        role: 'ผู้ให้บริการ',
+                        timeText: fromDate.format('HH:mm'),
+                        dateText: `${fromDate.format('DD')} / ${fromDate.format('MM')} / ${fromDate.format('BBBB')}`
+                      }),
                       margin: [5, 5, 5, 5]
                     },
                     {
-                      stack: [
-                        toSignature
-                          ? {
-                              columns: [
-                                {
-                                  text: 'รับทราบโดย',
-                                  width: 'auto',
-                                  alignment: 'right'
-                                },
-                                {
-                                  image: toSignature, // base64 หรือ path
-                                  fit: [40, 40],
-                                  margin: [0, 0, 0, 0],
-                                  alignment: 'left'
-                                }
-                              ],
-                              columnGap: 5, // ระยะห่างระหว่างวงเล็บกับภาพ
-                              margin: [0, 2, 0, 5] // ปรับระยะรอบภาพ
-                            }
-                          : {
-                              text: `รับทราบโดย`
-                            },
-                        {
-                          text: toFullname ? `( ${toFullname} )` : `(                                   )`
-                        },
-                        {
-                          // text: `หน่วยงาน ${toCompany} (ผู้ใช้บริการ)`
-                          text: `หน่วยงาน ${toName} (ผู้ใช้บริการ)`
-                        },
-                        {
-                          text: `เวลา : ${toFullname && toDate.format('HH:mm')} น. วันที่/เดือน/ปี: ${toFullname && toDate.format('DD')} / ${toFullname && toDate.format('MM')} / ${toFullname && toDate.format('BB')}`
-                        }
-                      ],
+                      stack: this.pdfSignBlock({
+                        label: 'รับทราบโดย',
+                        signature: toFullname ? toSignature : '',
+                        name: toFullname,
+                        company: toFullname ? toName : '',
+                        role: 'ผู้ใช้บริการ',
+                        timeText: toFullname ? toDate.format('HH:mm') : '',
+                        dateText: toFullname ? `${toDate.format('DD')} / ${toDate.format('MM')} / ${toDate.format('BBBB')}` : ''
+                      }),
                       margin: [5, 5, 5, 5]
                     }
                   ]
@@ -15582,8 +16021,13 @@ export class EventService {
 
         const buffer = await this.getPdfBuffer(docDefinition) // แปลงเป็น Buffer แบบ Node.js
 
+        const fileNameEventNumber = event_nember || 'emergency_difficult_day_document';
+        const fileName = rdoc1Find?.document_code ? 
+          `${fileNameEventNumber}-${rdoc1Find?.document_code?.toString()?.padStart(2, '0') || ''}-${groups?.name}.pdf` :
+          `${fileNameEventNumber}.pdf`;
         archive.append(buffer, {
-          name: `offspec_${group_name}.pdf`
+          // name: `offspec_${group_name}.pdf`
+          name: fileName,
         })
       }
       if (buff) {
@@ -15859,7 +16303,7 @@ export class EventService {
     const groupId = group?.id
 
     const result =
-      (userTypeId === 3 || userTypeId === 4)
+      userTypeId === 3 || userTypeId === 4
         ? await this.prisma.event_document_emer.findFirst({
             where: {
               event_runnumber_emer_id: Number(id),
@@ -16034,7 +16478,7 @@ export class EventService {
                     },
                     where: {
                       user_type_id: {
-                        in: [3,4]
+                        in: [3, 4]
                       },
                       event_doc_master_id: 6
                     }
@@ -16195,6 +16639,7 @@ export class EventService {
   async doc41Create(payload: any, userId: any, generated?: any) {
     const {
       event_date,
+      event_doc_status_id,
 
       doc_39_template_history_id,
       doc_41_input_date_time_of_the_incident, //วัน/เวลาที่เกิดเหตุ
@@ -16221,7 +16666,7 @@ export class EventService {
         const todayStart = getYearStartAdd7().toDate()
         const todayEnd = getYearEndAdd7().toDate()
 
-        const group = await this.prisma.group.findFirst({
+        const group = await prisma.group.findFirst({
           where: {
             account_manage: {
               some: {
@@ -16281,27 +16726,18 @@ export class EventService {
         })
 
         // -----
-        
-        console.log('createEventRunnumber : ', createEventRunnumber);
+
+        console.log('createEventRunnumber : ', createEventRunnumber)
         const versionUse_ = createEventRunnumber?.event_document_emer?.filter((f: any) => f?.event_doc_master_id === 41) || []
-        console.log('versionUse_ : ', versionUse_);
+        console.log('versionUse_ : ', versionUse_)
         const draftMode = versionUse_?.[0]?.event_doc_status_id === 1 ? true : false
-        console.log('draftMode : ', draftMode);
+        console.log('draftMode : ', draftMode)
 
-        const contractCodeCount = await prisma.event_document_emer.count({
-          where: {
-            event_runnumber_emer_id: createEventRunnumber?.id,
-            document_code: {
-              not: null
-            }
-          }
-        })
-
-        const shipperIdList : number[] = gas_shipper_41.flatMap((gasShipper41: any) => gasShipper41.shipper).filter(Number)
+        const shipperIdList: number[] = gas_shipper_41.flatMap((gasShipper41: any) => gasShipper41.shipper).filter(Number)
         const uniqueShipperIdSet: Set<number> = new Set(shipperIdList)
         const uniqueShipperIdList: number[] = Array.from(uniqueShipperIdSet)
-        
-        const groupList = await this.prisma.group.findMany({
+
+        const groupList = await prisma.group.findMany({
           where: {
             id: {
               in: uniqueShipperIdList
@@ -16315,19 +16751,20 @@ export class EventService {
 
         if (draftMode) {
           const version = 1
+          const version_text = `V.${version}`
           let numC = 0
 
           const tsoCreate = {
             event_date: getTodayNowAdd7(event_date).toDate(),
-            event_doc_status_id: 2,
+            event_doc_status_id: event_doc_status_id || 2,
 
             doc_41_input_date_time_of_the_incident: doc_41_input_date_time_of_the_incident || null,
             doc_41_input_incident: doc_41_input_incident || null,
             doc_41_input_detail_incident: doc_41_input_detail_incident || null,
             doc_41_input_expected_day_time: doc_41_input_expected_day_time || null,
             doc_41_input_note: doc_41_input_note || null,
-            ...(doc_39_template_history_id && { doc_39_template_history_id: doc_39_template_history_id }),
-            ...(doc_41_template_history_id && { doc_41_template_history_id: doc_41_template_history_id }),
+            ...(doc_39_template_history_id && {doc_39_template_history_id: doc_39_template_history_id}),
+            ...(doc_41_template_history_id && {doc_41_template_history_id: doc_41_template_history_id}),
 
             longdo_dict: longdo_dict || null,
 
@@ -16370,15 +16807,32 @@ export class EventService {
             }
           })
 
+          await prisma.event_doc_gas_shipper_match_41.deleteMany({
+            where: {
+              event_doc_gas_shipper_41: {
+                event_document_emer_id: Number(createEventDocument?.id ?? -1)
+              }
+            }
+          })
+          await prisma.event_doc_gas_shipper_41.deleteMany({
+            where: {
+              event_document_emer_id: (createEventDocument?.id && Number(createEventDocument?.id)) || -1
+            }
+          })
           await prisma.event_document_emer.deleteMany({
             where: {
               ref_document: Number(createEventDocument?.id ?? -1)
             }
           })
 
-          await prisma.event_doc_gas_shipper_41.deleteMany({
+          const contractCodeCount = await prisma.event_document_emer.count({
             where: {
-              event_document_emer_id: createEventDocument?.id && Number(createEventDocument?.id) || -1
+              event_runnumber_emer_id: createEventRunnumber?.id,
+              event_doc_master_id: 41,
+              version_text: version_text,
+              document_code: {
+                not: null
+              }
             }
           })
 
@@ -16406,7 +16860,7 @@ export class EventService {
               }
             })
             for (let iShipper = 0; iShipper < gas_shipper_41[i]?.shipper.length; iShipper++) {
-              const shipperUserTypeId = groupList.find(group => group.id == gas_shipper_41[i]?.shipper[iShipper])?.user_type_id
+              const shipperUserTypeId = groupList.find((group) => group.id == gas_shipper_41[i]?.shipper[iShipper])?.user_type_id
               const findDocShipper = await prisma.event_document_emer.findFirst({
                 where: {
                   ref_document: createEventDocument?.id,
@@ -16424,7 +16878,7 @@ export class EventService {
                 const shipperCreate = {
                   document_code: contractCodeCount + (numC + 1),
                   event_date: getTodayNowAdd7(event_date).toDate(),
-                  version_text: `V.${version}`,
+                  version_text: version_text,
                   seq: version,
                   ref_document: createEventDocument?.id,
                   event_runnumber_emer: {
@@ -16434,7 +16888,7 @@ export class EventService {
                   },
                   event_doc_status: {
                     connect: {
-                      id: 2
+                      id: event_doc_status_id || 2
                     }
                   },
                   group: {
@@ -16523,7 +16977,7 @@ export class EventService {
               },
               event_doc_status: {
                 connect: {
-                  id: 2
+                  id: event_doc_status_id || 2
                 }
               },
               group: {
@@ -16606,25 +17060,26 @@ export class EventService {
             emailUse
           }
         } else {
-          let numC = contractCodeCount + 1
 
-          const versionUse = createEventRunnumber?.event_document_emer?.filter((f: any) => f?.event_doc_master_id === 41) || []
-          const version = versionUse?.length === 0 ? 1 : Math.max(...versionUse?.map((f: any) => f.seq || 0)) + 1
+          const versionUse = createEventRunnumber?.event_document_emer?.filter((f: any) => f?.event_doc_master_id === 41) || [];
+          const versionCeiling = versionUse?.length === 0 ? 1 : Math.max(...versionUse?.map((f: any) => f.seq || 0)) + 1;
+          const version = !!generate ? versionCeiling - 1 : versionCeiling;
+          const version_text = `V.${version}`;
+
 
           const tsoCreate = {
             event_date: getTodayNowAdd7(event_date).toDate(),
             ...(!!generate && !!id_documents
               ? {
-                  // event_doc_status_id: 2,
-                  event_doc_status_id: 1,
+                  event_doc_status_id: generated ? 6 : event_doc_status_id || 2,
 
                   doc_41_input_date_time_of_the_incident: doc_41_input_date_time_of_the_incident || null,
                   doc_41_input_incident: doc_41_input_incident || null,
                   doc_41_input_detail_incident: doc_41_input_detail_incident || null,
                   doc_41_input_expected_day_time: doc_41_input_expected_day_time || null,
                   doc_41_input_note: doc_41_input_note || null,
-                  ...(doc_39_template_history_id && { doc_39_template_history_id: doc_39_template_history_id }),
-                  ...(doc_41_template_history_id && { doc_41_template_history_id: doc_41_template_history_id }),
+                  ...(doc_39_template_history_id && {doc_39_template_history_id: doc_39_template_history_id}),
+                  ...(doc_41_template_history_id && {doc_41_template_history_id: doc_41_template_history_id}),
 
                   longdo_dict: longdo_dict || null,
 
@@ -16633,8 +17088,8 @@ export class EventService {
                   update_by: Number(userId)
                 }
               : {
-                  version_text: `V.${generate ? version - 1 : version}`,
-                  seq: generate ? version - 1 : version,
+                  version_text: version_text,
+                  seq: version,
 
                   event_runnumber_emer: {
                     connect: {
@@ -16643,7 +17098,7 @@ export class EventService {
                   },
                   event_doc_status: {
                     connect: {
-                      id: generated ? 6 : ((version !== 1) ? 2 : 1)
+                      id: generated ? 6 : (version !== 1 ? (event_doc_status_id || 2) : 1)
                     }
                   },
                   group: {
@@ -16759,6 +17214,18 @@ export class EventService {
                 })
 
           if (!!id_runnumber && !!generate) {
+            await prisma.event_doc_gas_shipper_match_41.deleteMany({
+              where: {
+                event_doc_gas_shipper_41: {
+                  event_document_emer_id: Number(createEventDocument?.id ?? -1)
+                }
+              }
+            })
+            await prisma.event_doc_gas_shipper_41.deleteMany({
+              where: {
+                event_document_emer_id: Number(createEventDocument?.id ?? -1)
+              }
+            })
             await prisma.event_document_emer.deleteMany({
               where: {
                 ref_document: Number(createEventDocument?.id ?? -1)
@@ -16766,11 +17233,40 @@ export class EventService {
             })
           }
 
+          const exitsGasShipper = await prisma.event_doc_gas_shipper_41.findMany({
+            where: {
+              id: {
+                in: (gas_shipper_41 || []).filter(gs => gs?.id).map((gs: any) => gs?.id)
+              }
+            },
+            include: {
+              event_doc_gas_shipper_match_41: {
+                include: {
+                  event_document_emer: true
+                }
+              }
+            }
+          })
+
+          const contractCodeCount = await prisma.event_document_emer.count({
+            where: {
+              event_runnumber_emer_id: createEventRunnumber?.id,
+              event_doc_master_id: 41,
+              version_text: version_text,
+              document_code: {
+                not: null
+              }
+            }
+          })
+          let numC = contractCodeCount + 1
+
           // (!!!id_runnumber ? 1 : 2)
-          console.log('version : ', version);
-          console.log('!!id_runnumber : ', !!id_runnumber);
-          console.log('!!generate : ', !!generate);
-          console.log('!!id_runnumber && !!generate : ', !!id_runnumber && !!generate);
+          console.log('versionCeiling : ', versionCeiling)
+          console.log('!!id_runnumber : ', !!id_runnumber)
+          console.log('!!generate : ', !!generate)
+          console.log('!!id_runnumber && !!generate : ', !!id_runnumber && !!generate)
+
+          gas_shipper_41?.sort((a: any, b: any) => Number(a?.id == null) - Number(b?.id == null))
 
           for (let i = 0; i < gas_shipper_41.length; i++) {
             if (!!id_runnumber && !!generate) {
@@ -16812,11 +17308,12 @@ export class EventService {
                       }
                     })
                   } else {
-                    const shipperUserTypeId = groupList.find(group => group.id == gas_shipper_41[i]?.shipper[iShipper])?.user_type_id
+                    const shipperUserTypeId = groupList.find((group) => group.id == gas_shipper_41[i]?.shipper[iShipper])?.user_type_id
                     const shipperCreate = {
+                      document_code: numC,
                       event_date: getTodayNowAdd7(event_date).toDate(),
-                      version_text: `V.${!!generate ? version - 1 : version}`,
-                      seq: !!generate ? version - 1 : version,
+                      version_text: version_text,
+                      seq: version,
                       ref_document: createEventDocument?.id,
                       event_runnumber_emer: {
                         connect: {
@@ -16826,7 +17323,7 @@ export class EventService {
                       event_doc_status: {
                         connect: {
                           // id: generated ? 6 : 2
-                          id: generated ? 6 : (!!id_runnumber && !!generate ? 2 : 1)
+                          id: generated ? 6 : (!!id_runnumber && !!generate) ? (event_doc_status_id || 2) : 1
                         }
                       },
                       group: {
@@ -16886,6 +17383,9 @@ export class EventService {
                         event_doc_gas_shipper_41_id: gas_shipper_create?.id
                       }
                     })
+
+
+                    numC = numC + 1
                   }
                 }
 
@@ -16905,12 +17405,17 @@ export class EventService {
                 }
               } else {
                 for (let iShipper = 0; iShipper < gas_shipper_41[i]?.shipper.length; iShipper++) {
-                  const shipperUserTypeId = groupList.find(group => group.id == gas_shipper_41[i]?.shipper[iShipper])?.user_type_id
+                  const shipperUserTypeId = groupList.find((group) => group.id == gas_shipper_41[i]?.shipper[iShipper])?.user_type_id
+                  const exitsDocumentCode = exitsGasShipper
+                    .find(gasShipper41 => gasShipper41.id == gas_shipper_41[i]?.id)?.event_doc_gas_shipper_match_41
+                    ?.find(gasShipperMatch41 => gasShipperMatch41.event_document_emer.group_id == gas_shipper_41[i]?.shipper[iShipper])
+                    ?.event_document_emer?.document_code
+
                   const shipperCreate = {
-                    document_code: (!!id_runnumber && !!generate) ? numC : null,
+                    document_code: !!id_runnumber && !!generate ? (exitsDocumentCode ?? numC) : null,
                     event_date: getTodayNowAdd7(event_date).toDate(),
-                    version_text: `V.${!!generate ? version - 1 : version}`,
-                    seq: !!generate ? version - 1 : version,
+                    version_text: version_text,
+                    seq: version,
                     ref_document: createEventDocument?.id,
                     event_runnumber_emer: {
                       connect: {
@@ -16920,7 +17425,7 @@ export class EventService {
                     event_doc_status: {
                       connect: {
                         // id: generated ? 6 : 2
-                        id: generated ? 6 : (!!id_runnumber && !!generate ? 2 : 1)
+                        id: generated ? 6 : (!!id_runnumber && !!generate ) ? (event_doc_status_id || 2) : 1
                       }
                     },
                     group: {
@@ -16993,8 +17498,7 @@ export class EventService {
                       more: gas_shipper_41[i]?.more || null
                     }
                   })
-                  if(!id_runnumber && !!generate){
-                    
+                  if (!id_runnumber && !!generate) {
                     numC = numC + 1
                   }
                 }
@@ -17050,12 +17554,17 @@ export class EventService {
                 }
               })
               for (let iShipper = 0; iShipper < gas_shipper_41[i]?.shipper.length; iShipper++) {
-                const shipperUserTypeId = groupList.find(group => group.id == gas_shipper_41[i]?.shipper[iShipper])?.user_type_id
+                const shipperUserTypeId = groupList.find((group) => group.id == gas_shipper_41[i]?.shipper[iShipper])?.user_type_id
+                const exitsDocumentCode = exitsGasShipper
+                  .find(gasShipper41 => gasShipper41.id == gas_shipper_41[i]?.id)?.event_doc_gas_shipper_match_41
+                  ?.find(gasShipperMatch41 => gasShipperMatch41.event_document_emer.group_id == gas_shipper_41[i]?.shipper[iShipper])
+                  ?.event_document_emer?.document_code
+
                 const shipperCreate = {
-                  document_code: ((version !== 1) ? numC : null),
+                  document_code: versionCeiling !== 1 ? (exitsDocumentCode ?? numC) : null,
                   event_date: getTodayNowAdd7(event_date).toDate(),
-                  version_text: `V.${!!generate ? version - 1 : version}`,
-                  seq: !!generate ? version - 1 : version,
+                  version_text: version_text,
+                  seq: version,
                   ref_document: createEventDocument?.id,
                   event_runnumber_emer: {
                     connect: {
@@ -17065,7 +17574,7 @@ export class EventService {
                   event_doc_status: {
                     connect: {
                       // id: generated ? 6 : 2
-                      id: generated ? 6 : ((version !== 1) ? 2 : 1)
+                      id: generated ? 6 : versionCeiling !== 1 ? (event_doc_status_id || 2) : 1
                     }
                   },
                   group: {
@@ -17125,7 +17634,7 @@ export class EventService {
                     event_doc_gas_shipper_41_id: gas_shipper_create?.id
                   }
                 })
-                if((version !== 1)){
+                if (versionCeiling !== 1) {
                   numC = numC + 1
                 }
               }
@@ -17154,10 +17663,20 @@ export class EventService {
                   id: createEventDocument?.id
                 }
               },
+              // event_doc_status: {
+              //   connect: {
+              //     id: generated ? 6 : !!!id_documents ? 1 : 2
+              //   }
+              // },
               event_doc_status: {
                 connect: {
                   // id: generated ? 6 : 2
-                  id: generated ? 6 : !!!id_documents ? 1 : 2
+                  id: generated ? 6 :
+                    (!!id_runnumber && !!generate ) ?
+                      (event_doc_status_id || 2) :
+                      versionCeiling !== 1 ?
+                        (event_doc_status_id || 2) :
+                        1
                 }
               },
               group: {
@@ -17219,7 +17738,7 @@ export class EventService {
             }))
 
           let emailUse = {
-            shipper: gas_shipper_41?.map((gs: any) => gs?.['shipper']).flat(),
+            shipper: gas_shipper_41?.filter((gs: any) => !gs?.id)?.map((gs: any) => gs?.['shipper'])?.flat(),
             emailGroup: email_event_for_shipper,
             ccEmail: cc_email
           }
@@ -17267,8 +17786,54 @@ export class EventService {
       }
     })
 
+    // https://app.clickup.com/t/9018502823/86exnhxvq
+
     // draft ไม่ส่ง email
-    !generate && !generated && !id_documents && (await this.sendEmailCondition(result?.emailUse, findOnce, payload, 41, userId))
+    if(!generate && !generated && id_documents && result?.createEventDocument?.event_doc_status_id !== 1){
+      const editedDocEmer = await this.prisma.event_document_emer.findFirst({
+        where: {
+          id: Number(id_documents)
+        },
+        select: {
+          id: true,
+          ref_document: true
+        }
+      })
+
+      const oldVersionDocEmer = await this.prisma.event_document_emer.findMany({
+        where: {
+          OR: [
+            {
+              ref_document: editedDocEmer?.ref_document
+            },
+            {
+              ref_document: editedDocEmer?.id
+            }
+          ],
+          id: {
+            not: editedDocEmer.id
+          }
+        },
+        select: {
+          id: true,
+          document_code: true
+        }
+      })
+
+      const oldVersionDocumentCode = oldVersionDocEmer.filter(item => item.document_code).map(item => item?.document_code)
+
+      const onlyNewDocumentCode = findOnce.document41?.filter((document41: any) => document41.document_code && !oldVersionDocumentCode.includes(document41.document_code)) || []
+      await this.sendEmailCondition(
+        result?.emailUse,
+        {
+          ...findOnce,
+          document41: onlyNewDocumentCode
+        },
+        payload,
+        41,
+        userId
+      )
+    }
 
     return findOnce
   }
@@ -17311,7 +17876,7 @@ export class EventService {
     const groupId = group?.id
 
     const result =
-      (userTypeId === 3 || userTypeId === 4)
+      userTypeId === 3 || userTypeId === 4
         ? await this.prisma.event_document_emer.findMany({
             where: {
               event_runnumber_emer_id: Number(id),
@@ -17446,7 +18011,7 @@ export class EventService {
                     },
                     where: {
                       user_type_id: {
-                        in: [3,4]
+                        in: [3, 4]
                       },
                       event_doc_master_id: 41
                     }
@@ -17560,10 +18125,22 @@ export class EventService {
               id: 'desc'
             }
           })
+
+    if (userTypeId === 3 || userTypeId === 4) {
+      const seenVersionText = new Set<string>()
+      return result.filter((document: any) => {
+        const versionText = document?.version_text
+        if (!versionText) return true
+        if (seenVersionText.has(versionText)) return false
+        seenVersionText.add(versionText)
+        return true
+      })
+    }
+
     return result
   }
 
-  async doc41FindDoc(id: any, userId: any, groupObj?: any, shipperIds?: any) {
+  async doc41FindDoc(id: any, userId: any, groupObj?: any, shipperIds?: any, isMergeSameShipperMatch: boolean = true) {
     const group = shipperIds
       ? await this.prisma.group.findFirst({
           where: {
@@ -17600,18 +18177,86 @@ export class EventService {
     const userTypeId = group?.user_type?.id
     const groupId = group?.id
 
-    const result =
-      (userTypeId === 3 || userTypeId === 4)
-        ? await this.prisma.event_document_emer.findFirst({
-            where: {
-              id: Number(id)
-            },
+    if(userTypeId === 3 || userTypeId === 4){
+      const result = await this.prisma.event_document_emer.findFirst({
+        where: {
+          id: Number(id)
+        },
+        include: {
+          event_runnumber_emer: {
             include: {
-              event_runnumber_emer: {
-                include: {
-                  event_status: true
+              event_status: true
+            }
+          },
+          event_doc_master: true,
+          event_doc_status: true,
+          group: true,
+          user_type: true,
+          create_by_account: {
+            select: {
+              id: true,
+              email: true,
+              first_name: true,
+              last_name: true,
+              signature_base_64: true
+            }
+          },
+          update_by_account: {
+            select: {
+              id: true,
+              email: true,
+              first_name: true,
+              last_name: true,
+              signature_base_64: true
+            }
+          },
+          doc_39_template_history: true,
+          doc_41_template_history: true,
+          event_document_emer_file: {
+            include: {
+              create_by_account: {
+                select: {
+                  id: true,
+                  email: true,
+                  first_name: true,
+                  last_name: true
                 }
               },
+              update_by_account: {
+                select: {
+                  id: true,
+                  email: true,
+                  first_name: true,
+                  last_name: true
+                }
+              }
+            },
+            orderBy: {
+              id: 'desc'
+            }
+          },
+          event_document_emer_file_pdf: {
+            include: {
+              create_by_account: {
+                select: {
+                  id: true,
+                  email: true,
+                  first_name: true,
+                  last_name: true
+                }
+              },
+              update_by_account: {
+                select: {
+                  id: true,
+                  email: true,
+                  first_name: true,
+                  last_name: true
+                }
+              }
+            }
+          },
+          event_document_emer_action: {
+            include: {
               event_doc_master: true,
               event_doc_status: true,
               group: true,
@@ -17622,6 +18267,7 @@ export class EventService {
                   email: true,
                   first_name: true,
                   last_name: true,
+                  signature: true,
                   signature_base_64: true
                 }
               },
@@ -17631,85 +18277,52 @@ export class EventService {
                   email: true,
                   first_name: true,
                   last_name: true,
+                  signature: true,
                   signature_base_64: true
                 }
-              },
-              doc_39_template_history: true,
-              doc_41_template_history: true,
-              event_document_emer_file: {
+              }
+            },
+            orderBy: {
+              id: 'desc'
+            }
+          },
+          event_doc_gas_shipper_match_41: {
+            where: {
+              event_document_emer_id: {
+                not: null
+              }
+            },
+            include: {
+              event_doc_gas_shipper_41: {
                 include: {
-                  create_by_account: {
-                    select: {
-                      id: true,
-                      email: true,
-                      first_name: true,
-                      last_name: true
-                    }
-                  },
-                  update_by_account: {
-                    select: {
-                      id: true,
-                      email: true,
-                      first_name: true,
-                      last_name: true
-                    }
-                  }
-                },
-                orderBy: {
-                  id: 'desc'
-                }
-              },
-              event_document_emer_file_pdf: {
-                include: {
-                  create_by_account: {
-                    select: {
-                      id: true,
-                      email: true,
-                      first_name: true,
-                      last_name: true
-                    }
-                  },
-                  update_by_account: {
-                    select: {
-                      id: true,
-                      email: true,
-                      first_name: true,
-                      last_name: true
+                  event_document_emer: true,
+                  event_doc_gas_shipper_file_41: {
+                    include: {
+                      create_by_account: {
+                        select: {
+                          id: true,
+                          email: true,
+                          first_name: true,
+                          last_name: true
+                        }
+                      },
+                      update_by_account: {
+                        select: {
+                          id: true,
+                          email: true,
+                          first_name: true,
+                          last_name: true
+                        }
+                      }
                     }
                   }
                 }
               },
-              event_document_emer_action: {
-                include: {
-                  event_doc_master: true,
-                  event_doc_status: true,
-                  group: true,
-                  user_type: true,
-                  create_by_account: {
-                    select: {
-                      id: true,
-                      email: true,
-                      first_name: true,
-                      last_name: true,
-                      signature: true,
-                      signature_base_64: true
-                    }
-                  },
-                  update_by_account: {
-                    select: {
-                      id: true,
-                      email: true,
-                      first_name: true,
-                      last_name: true,
-                      signature: true,
-                      signature_base_64: true
-                    }
-                  }
-                },
-                orderBy: {
-                  id: 'desc'
-                }
-              },
+              event_document_emer: true
+            }
+          },
+          event_doc_gas_shipper_41: {
+            include: {
               event_doc_gas_shipper_match_41: {
                 where: {
                   event_document_emer_id: {
@@ -17717,6 +18330,7 @@ export class EventService {
                   }
                 },
                 include: {
+                  event_document_emer: true,
                   event_doc_gas_shipper_41: {
                     include: {
                       event_document_emer: true,
@@ -17741,75 +18355,97 @@ export class EventService {
                         }
                       }
                     }
-                  },
-                  event_document_emer: true
+                  }
                 }
               },
-              event_doc_gas_shipper_41: {
+              event_doc_gas_shipper_file_41: {
                 include: {
-                  event_doc_gas_shipper_match_41: {
-                    where: {
-                      event_document_emer_id: {
-                        not: null
-                      }
-                    },
-                    include: {
-                      event_document_emer: true,
-                      event_doc_gas_shipper_41: {
-                        include: {
-                          event_document_emer: true,
-                          event_doc_gas_shipper_file_41: {
-                            include: {
-                              create_by_account: {
-                                select: {
-                                  id: true,
-                                  email: true,
-                                  first_name: true,
-                                  last_name: true
-                                }
-                              },
-                              update_by_account: {
-                                select: {
-                                  id: true,
-                                  email: true,
-                                  first_name: true,
-                                  last_name: true
-                                }
-                              }
-                            }
+                  create_by_account: {
+                    select: {
+                      id: true,
+                      email: true,
+                      first_name: true,
+                      last_name: true
+                    }
+                  },
+                  update_by_account: {
+                    select: {
+                      id: true,
+                      email: true,
+                      first_name: true,
+                      last_name: true
+                    }
+                  }
+                },
+                orderBy: {
+                  id: 'desc'
+                }
+              }
+            }
+          }
+        }
+      })
+      
+      if(isMergeSameShipperMatch){
+        const sameShipperDocEmer = await this.prisma.event_document_emer.findMany({
+          where: {
+            id: {
+              not: result?.id
+            },
+            ref_document: result?.ref_document,
+            event_doc_master_id: 41,
+            group_id: groupId
+          },
+          include: {
+            event_doc_gas_shipper_match_41: {
+              where: {
+                event_document_emer_id: {
+                  not: null
+                }
+              },
+              include: {
+                event_doc_gas_shipper_41: {
+                  include: {
+                    event_document_emer: true,
+                    event_doc_gas_shipper_file_41: {
+                      include: {
+                        create_by_account: {
+                          select: {
+                            id: true,
+                            email: true,
+                            first_name: true,
+                            last_name: true
+                          }
+                        },
+                        update_by_account: {
+                          select: {
+                            id: true,
+                            email: true,
+                            first_name: true,
+                            last_name: true
                           }
                         }
                       }
                     }
-                  },
-                  event_doc_gas_shipper_file_41: {
-                    include: {
-                      create_by_account: {
-                        select: {
-                          id: true,
-                          email: true,
-                          first_name: true,
-                          last_name: true
-                        }
-                      },
-                      update_by_account: {
-                        select: {
-                          id: true,
-                          email: true,
-                          first_name: true,
-                          last_name: true
-                        }
-                      }
-                    },
-                    orderBy: {
-                      id: 'desc'
-                    }
                   }
-                }
+                },
+                event_document_emer: true
               }
-            }
-          })
-        : await this.prisma.event_document_emer.findFirst({
+            },
+          }
+        })
+  
+        const sameShipperMatches = sameShipperDocEmer.flatMap((item: any) => item?.event_doc_gas_shipper_match_41 || [])
+        if (result?.event_doc_gas_shipper_match_41) {
+          result.event_doc_gas_shipper_match_41.push(...sameShipperMatches)
+          result.event_doc_gas_shipper_match_41.sort((a: any, b: any) => (a?.id ?? 0) - (b?.id ?? 0))
+        }
+      }
+
+      return result
+    }
+    else{
+      const result = await this.prisma.event_document_emer.findFirst({
             where: {
               id: Number(id)
             },
@@ -17825,7 +18461,7 @@ export class EventService {
                     },
                     where: {
                       user_type_id: {
-                        in: [3,4]
+                        in: [3, 4]
                       },
                       event_doc_master_id: 41,
                       ref_document: Number(id)
@@ -18037,6 +18673,7 @@ export class EventService {
             }
           })
     return result
+    }
   }
 
   async doc41Action(id: any, payload: any, userId: any) {
@@ -18152,6 +18789,71 @@ export class EventService {
         }
       })
 
+      if(userTypeId === 3 || userTypeId === 4){
+        const docId = await this.prisma.event_document_emer.findFirst({
+          where: {
+            id: Number(id)
+          },
+          select: {
+            id: true,
+            ref_document: true,
+          }
+        })
+        const sameGroupDocumentWhere = {
+          id: {
+            not: docId?.id
+          },
+          ref_document: docId?.ref_document,
+          event_doc_master_id: 41,
+          group_id: groupId
+        }
+        const sameGroupDocuments = await prisma.event_document_emer.findMany({
+          where: sameGroupDocumentWhere,
+          select: {
+            id: true
+          }
+        })
+        await this.prisma.event_document_emer.updateMany({
+          where: {
+            id: {
+              not: docId?.id
+            },
+            ref_document: docId?.ref_document,
+            event_doc_master_id: 41,
+            group_id: groupId
+          },
+          data: {
+            update_date: getTodayNowAdd7().toDate(),
+            update_date_num: getTodayNowAdd7().unix(),
+            update_by: Number(userId),
+            event_doc_status_id: event_doc_status_id
+          }
+        })
+        await prisma.event_document_emer.updateMany({
+          where: sameGroupDocumentWhere,
+          data: {
+            update_date: getTodayNowAdd7().toDate(),
+            update_date_num: getTodayNowAdd7().unix(),
+            update_by: Number(userId),
+            event_doc_status_id: event_doc_status_id
+          }
+        })
+        if (sameGroupDocuments.length > 0) {
+          await prisma.event_document_emer_action.createMany({
+            data: sameGroupDocuments.map((document) => ({
+              event_document_emer_id: document.id,
+              event_doc_status_id: event_doc_status_id,
+              group_id: groupId,
+              user_type_id: userTypeId,
+              event_doc_master_id: 41,
+              create_date: getTodayNowAdd7().toDate(),
+              create_date_num: getTodayNowAdd7().unix(),
+              create_by: Number(userId)
+            }))
+          })
+        }
+      }
+
       const eventRunId = await prisma.event_runnumber_emer.findFirst({
         where: {
           event_document_emer: {
@@ -18210,6 +18912,7 @@ export class EventService {
         group: true,
         group_id: true,
         doc_4_input_date_time_of_the_incident: true,
+        document_code: true,
         event_runnumber_emer: {
           include: {
             event_doc_emer_type: true,
@@ -18224,7 +18927,7 @@ export class EventService {
         account_manage: {
           some: {
             user_type_id: {
-              in: [3,4]
+              in: [3, 4]
             },
             account_role: {
               some: {
@@ -18270,6 +18973,11 @@ export class EventService {
       const emailNotificationData = await emailNotificationDAM(this.prisma, 36) // emailNotificationData?.subject subject: emailNotificationData?.subject || "", detail: emailNotificationData?.detail || "",
       const tsoMail = await emailGetpermissionEmailTSO(this.prisma, 106) // menus_id event 105 | (doc 1 2 3) Off-spec Gas 107 | (doc 3.9 4 5 6) Emergency/Difficult Day 106 | (doc 7 8) OFO 1013
 
+      const fileNameEventNumber = docId?.event_runnumber_emer?.event_nember?.replaceAll('EMER', 'EMER2') || 'emergency_difficult_day_document';
+      const fileName = docId?.document_code ? 
+        `${fileNameEventNumber}-${docId?.document_code?.toString()?.padStart(2, '0') || ''}-${docId?.group?.name || ''}.pdf` :
+        `${fileNameEventNumber}.pdf`;
+        
       const originalData = {
         cc: null,
         header: header,
@@ -18288,7 +18996,8 @@ export class EventService {
           </ul>
         </div>
         `,
-        filename: 'emergency_difficult_day_document.pdf',
+        // filename: 'emergency_difficult_day_document.pdf',
+        filename: fileName,
         contentType: 'application/pdf'
       }
       await sendEmailProviderCustomDocs(originalData)
@@ -18298,7 +19007,7 @@ export class EventService {
   }
 
   //
-  async doc41PDF(id: any, userId: any, res: any, shipperIds?: any, buff?: any) {
+  async doc41PDF(id: any, userId: any, res: any, shipperIds?: any, buff?: any, isMergeSameShipperMatch: boolean = true, previewDocument?: any) {
     const logoImage = `data:image/png;base64,${logoPtt}`
     const logoUsed = `data:image/png;base64,${used}`
     const logoNotUsed = `data:image/png;base64,${notUsed}`
@@ -18329,10 +19038,17 @@ export class EventService {
         }
       }
     })
-    const userTypeId = group?.user_type?.id
+    const userTypeId = previewDocument ? 3 : group?.user_type?.id
     const groupId = group?.id
     if (userTypeId === 3 || userTypeId === 4) {
-      const findRunnumber = await this.prisma.event_runnumber_emer?.findFirst({
+      const rdoc41Find = previewDocument ?? (await this.doc41FindDoc(id, userId, null, shipperIds, isMergeSameShipperMatch))
+
+      let dataToGenPdfList = [rdoc41Find]
+      let archive: any = undefined
+
+      const findRunnumber = previewDocument
+        ? {...previewDocument.event_runnumber_emer, event_document_emer: [previewDocument]}
+        : await this.prisma.event_runnumber_emer?.findFirst({
         where: {
           event_document_emer: {
             some: {
@@ -18340,11 +19056,232 @@ export class EventService {
             }
           }
         }
+        ,include: {
+          event_document_emer: {
+            where: {
+              ref_document: rdoc41Find.ref_document,
+              event_doc_master_id: 41,
+              group_id: groupId
+            },
+            include: {
+              event_runnumber_emer: {
+                include: {
+                  event_status: true
+                }
+              },
+              event_doc_master: true,
+              event_doc_status: true,
+              group: true,
+              user_type: true,
+              create_by_account: {
+                select: {
+                  id: true,
+                  email: true,
+                  first_name: true,
+                  last_name: true,
+                  signature_base_64: true
+                }
+              },
+              update_by_account: {
+                select: {
+                  id: true,
+                  email: true,
+                  first_name: true,
+                  last_name: true,
+                  signature_base_64: true
+                }
+              },
+              doc_39_template_history: true,
+              doc_41_template_history: true,
+              event_document_emer_file: {
+                include: {
+                  create_by_account: {
+                    select: {
+                      id: true,
+                      email: true,
+                      first_name: true,
+                      last_name: true
+                    }
+                  },
+                  update_by_account: {
+                    select: {
+                      id: true,
+                      email: true,
+                      first_name: true,
+                      last_name: true
+                    }
+                  }
+                },
+                orderBy: {
+                  id: 'desc'
+                }
+              },
+              event_document_emer_file_pdf: {
+                include: {
+                  create_by_account: {
+                    select: {
+                      id: true,
+                      email: true,
+                      first_name: true,
+                      last_name: true
+                    }
+                  },
+                  update_by_account: {
+                    select: {
+                      id: true,
+                      email: true,
+                      first_name: true,
+                      last_name: true
+                    }
+                  }
+                }
+              },
+              event_document_emer_action: {
+                include: {
+                  event_doc_master: true,
+                  event_doc_status: true,
+                  group: true,
+                  user_type: true,
+                  create_by_account: {
+                    select: {
+                      id: true,
+                      email: true,
+                      first_name: true,
+                      last_name: true,
+                      signature: true,
+                      signature_base_64: true
+                    }
+                  },
+                  update_by_account: {
+                    select: {
+                      id: true,
+                      email: true,
+                      first_name: true,
+                      last_name: true,
+                      signature: true,
+                      signature_base_64: true
+                    }
+                  }
+                },
+                orderBy: {
+                  id: 'desc'
+                }
+              },
+              event_doc_gas_shipper_match_41: {
+                where: {
+                  event_document_emer_id: {
+                    not: null
+                  }
+                },
+                include: {
+                  event_doc_gas_shipper_41: {
+                    include: {
+                      event_document_emer: true,
+                      event_doc_gas_shipper_file_41: {
+                        include: {
+                          create_by_account: {
+                            select: {
+                              id: true,
+                              email: true,
+                              first_name: true,
+                              last_name: true
+                            }
+                          },
+                          update_by_account: {
+                            select: {
+                              id: true,
+                              email: true,
+                              first_name: true,
+                              last_name: true
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  event_document_emer: true
+                }
+              },
+              event_doc_gas_shipper_41: {
+                include: {
+                  event_doc_gas_shipper_match_41: {
+                    where: {
+                      event_document_emer_id: {
+                        not: null
+                      }
+                    },
+                    include: {
+                      event_document_emer: true,
+                      event_doc_gas_shipper_41: {
+                        include: {
+                          event_document_emer: true,
+                          event_doc_gas_shipper_file_41: {
+                            include: {
+                              create_by_account: {
+                                select: {
+                                  id: true,
+                                  email: true,
+                                  first_name: true,
+                                  last_name: true
+                                }
+                              },
+                              update_by_account: {
+                                select: {
+                                  id: true,
+                                  email: true,
+                                  first_name: true,
+                                  last_name: true
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  event_doc_gas_shipper_file_41: {
+                    include: {
+                      create_by_account: {
+                        select: {
+                          id: true,
+                          email: true,
+                          first_name: true,
+                          last_name: true
+                        }
+                      },
+                      update_by_account: {
+                        select: {
+                          id: true,
+                          email: true,
+                          first_name: true,
+                          last_name: true
+                        }
+                      }
+                    },
+                    orderBy: {
+                      id: 'desc'
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
       })
-      const rdoc1Find = await this.doc41FindDoc(id, userId, null, shipperIds)
 
       const groupName = group?.name
-      const document_code_doc41 = `${findRunnumber?.event_nember}/${rdoc1Find?.document_code || ''}-${groupName}`
+      if(findRunnumber?.event_document_emer?.length > 1) {
+        dataToGenPdfList = findRunnumber?.event_document_emer
+        archive = archiver('zip')
+        !!!buff && res.setHeader('Content-Type', 'application/zip')
+        !!!buff && res.setHeader('Content-Disposition', 'attachment; filename=documents.zip')
+        !!!buff && archive.pipe(res)
+      }
+
+
+      for (let i = 0; i < dataToGenPdfList.length; i++) {
+        const rdoc1Find = findRunnumber?.event_document_emer?.[i]
+      const document_code_doc41 = `${findRunnumber?.event_nember?.replaceAll('EMER', 'EMER2')}-${rdoc1Find?.document_code ? `${rdoc1Find?.document_code.toString().padStart(2, '0')}-${groupName}` : 'Auto Gen'}`
 
       const event_document_action = rdoc1Find?.event_document_emer_action
 
@@ -18354,8 +19291,8 @@ export class EventService {
 
       // const toCompany = toAction?.group?.company_name || ''
       const userType_ = toAction?.group?.user_type_id // (userType_ === 3 ? ' Shipper' : "")
-      const toCompany = (toAction?.group?.name && toAction?.group?.name + (userType_ === 3 ? ' Shipper' : "")) || ''
-      const toDate = dayjs(toAction?.create_date).locale('th')
+      const toCompany = (toAction?.group?.name && toAction?.group?.name + (userType_ === 3 ? ' Shipper' : '')) || ''
+      const toDate = toAction ? dayjs(toAction?.create_date).locale('th') : null
       const toSignature = (toAction?.event_doc_status_id !== 1 && toAction?.event_doc_status_id !== 2 && toAction?.event_doc_status_id !== 6 && toAction?.create_by_account?.signature_base_64) || '' //
 
       // ----
@@ -18419,7 +19356,7 @@ export class EventService {
                     alignment: 'right'
                   },
                   {
-                    text: `วันเดือนปีเอกสาร: ……${event_runnumber.format('DD')}…/……${event_runnumber.format('MMM')}……${event_runnumber.format('BBBB')}…………`,
+                    text: `วันเดือนปีเอกสาร: ……${event_runnumber.format('DD')}…/…${event_runnumber.format('MMM')}…/…${event_runnumber.format('BBBB')}…………`,
                     fontSize: 12,
                     alignment: 'right'
                   }
@@ -18455,44 +19392,50 @@ export class EventService {
           },
 
           {
+            // แยกแต่ละตัวเลือกเป็น columns ย่อย เพื่อจัดรูป radio กับข้อความให้อยู่แนวเดียวกัน
             columns: [
               {
-                width: 15,
-                image: event_doc_emer_type_id === 1 ? logoUsed : logoNotUsed, // แทนด้วย base64 string //event_doc_status
-                verticalAlignment: 'middle',
-                alignment: 'center',
-                fit: [12, 12]
-              },
-              {
-                text: [
+                width: '*',
+                columns: [
                   {
-                    text: 'เหตุการณ์ไม่สมดุลอย่างรุนแรง (Difficult Day) ',
+                    width: 15,
+                    image: event_doc_emer_type_id === 1 ? logoUsed : logoNotUsed,
+                    alignment: 'center',
+                    fit: [12, 12],
+                    margin: [0, 4, 0, 0]
+                  },
+                  {
+                    width: '*',
+                    text: 'เหตุการณ์ไม่สมดุลอย่างรุนแรง (Difficult Day)',
                     bold: true,
-                    fontSize: 18
+                    fontSize: 18,
+                    margin: [5, 0, 0, 0]
                   }
                 ],
-                margin: [5, 0, 0, 0], // เว้นระยะจากรูป
-                alignment: 'left'
+                columnGap: 0
               },
               {
-                width: 15,
-                image: event_doc_emer_type_id === 2 ? logoUsed : logoNotUsed, // แทนด้วย base64 string //event_doc_status
-                verticalAlignment: 'middle',
-                alignment: 'center',
-                fit: [12, 12]
-              },
-              {
-                text: [
+                width: '*',
+                columns: [
                   {
-                    text: 'ภาวะฉุกเฉิน (Emergency) ',
+                    width: 15,
+                    image: event_doc_emer_type_id === 2 ? logoUsed : logoNotUsed,
+                    alignment: 'center',
+                    fit: [12, 12],
+                    margin: [0, 4, 0, 0]
+                  },
+                  {
+                    width: '*',
+                    text: 'ภาวะฉุกเฉิน (Emergency)',
                     bold: true,
-                    fontSize: 18
+                    fontSize: 18,
+                    margin: [5, 0, 0, 0]
                   }
                 ],
-                margin: [5, 0, 0, 0], // เว้นระยะจากรูป
-                alignment: 'left'
+                columnGap: 0
               }
             ],
+            columnGap: 8,
             margin: [0, 0, 0, 2]
           },
 
@@ -18557,54 +19500,82 @@ export class EventService {
                         margin: [0, 0, 0, 5]
                       },
                       {
+                        // แยกแต่ละตัวเลือกเป็น columns ย่อย + margin บนรูป เพื่อจัดแนวกับข้อความ
                         columns: [
-                          // { width: 'auto', text: `space`, opacity: 0 },
                           {
-                            image: event_doc_emer_gas_tranmiss_id === 1 ? logoUsed : logoNotUsed,
-                            width: 12,
-                            height: 12,
-                            margin: [0, 0, 3, 0]
+                            width: 'auto',
+                            columns: [
+                              {
+                                width: 15,
+                                image: event_doc_emer_gas_tranmiss_id === 1 ? logoUsed : logoNotUsed,
+                                alignment: 'center',
+                                fit: [12, 12],
+                                margin: [0, 2, 0, 0]
+                              },
+                              {
+                                width: 'auto',
+                                text: 'Onshore East',
+                                margin: [3, 0, 0, 0]
+                              }
+                            ],
+                            columnGap: 0
                           },
                           {
                             width: 'auto',
-                            text: 'Onshore East'
-                          },
-                          {
-                            image: event_doc_emer_gas_tranmiss_id === 2 ? logoUsed : logoNotUsed,
-                            width: 12,
-                            height: 12,
-                            margin: [0, 0, 3, 0]
-                          },
-                          {
-                            width: 'auto',
-                            text: 'Onshore West'
-                          },
-                          {
-                            image: event_doc_emer_gas_tranmiss_id === 3 ? logoUsed : logoNotUsed,
-                            width: 12,
-                            height: 12,
-                            margin: [0, 0, 3, 0]
-                          },
-                          {
-                            width: 'auto',
-                            text: 'Onshore East - West'
-                          },
-                          {
-                            image: event_doc_emer_gas_tranmiss_id === 4 ? logoUsed : logoNotUsed,
-                            width: 12,
-                            height: 12,
-                            margin: [0, 0, 3, 0]
+                            columns: [
+                              {
+                                width: 15,
+                                image: event_doc_emer_gas_tranmiss_id === 2 ? logoUsed : logoNotUsed,
+                                alignment: 'center',
+                                fit: [12, 12],
+                                margin: [0, 2, 0, 0]
+                              },
+                              {
+                                width: 'auto',
+                                text: 'Onshore West',
+                                margin: [3, 0, 0, 0]
+                              }
+                            ],
+                            columnGap: 0
                           },
                           {
                             width: 'auto',
-                            text: 'Other:'
+                            columns: [
+                              {
+                                width: 15,
+                                image: event_doc_emer_gas_tranmiss_id === 3 ? logoUsed : logoNotUsed,
+                                alignment: 'center',
+                                fit: [12, 12],
+                                margin: [0, 2, 0, 0]
+                              },
+                              {
+                                width: 'auto',
+                                text: 'Onshore East - West',
+                                margin: [3, 0, 0, 0]
+                              }
+                            ],
+                            columnGap: 0
                           },
                           {
                             width: 'auto',
-                            text: `${event_doc_ofo_gas_tranmiss_other}`
+                            columns: [
+                              {
+                                width: 15,
+                                image: event_doc_emer_gas_tranmiss_id === 4 ? logoUsed : logoNotUsed,
+                                alignment: 'center',
+                                fit: [12, 12],
+                                margin: [0, 2, 0, 0]
+                              },
+                              {
+                                width: 'auto',
+                                text: `Other: ${event_doc_ofo_gas_tranmiss_other || ''}`,
+                                margin: [3, 0, 0, 0]
+                              }
+                            ],
+                            columnGap: 0
                           }
                         ],
-                        columnGap: 5,
+                        columnGap: 8,
                         margin: [0, 0, 0, 5]
                       }
                     ],
@@ -18633,7 +19604,7 @@ export class EventService {
                           {
                             text: 'ส่วนของผู้ให้บริการ',
                             bold: true,
-                            decoration: 'underline',
+                            // decoration: 'underline',
                             margin: [0, 0, 0, 5]
                           }
                         ],
@@ -18704,7 +19675,7 @@ export class EventService {
                           {
                             text: `คาดว่าจะแก้ไขปัญหาแล้วเสร็จในวันที่/เวลา: `,
                             bold: true,
-                            decoration: 'underline'
+                            // decoration: 'underline'
                           },
                           {
                             text: (input_expected_day_time && `${input_expected_day_time}`) || '________',
@@ -18735,7 +19706,7 @@ export class EventService {
                             text: 'การสั่งการ: - ',
                             width: 'auto',
                             bold: true,
-                            decoration: 'underline'
+                            // decoration: 'underline'
                           },
                           {
                             image: input_order_ir_id === 1 ? logoUsed : logoNotUsed,
@@ -18813,7 +19784,7 @@ export class EventService {
                             width: 'auto',
                             text: `ปริมาณ: `,
                             bold: true,
-                            decoration: 'underline'
+                            // decoration: 'underline'
                           },
                           {
                             width: 'auto',
@@ -18849,7 +19820,7 @@ export class EventService {
                             width: 'auto',
                             text: `เพิ่มเติม: `,
                             bold: true,
-                            decoration: 'underline'
+                            // decoration: 'underline'
                           },
                           {
                             width: 'auto',
@@ -18868,7 +19839,7 @@ export class EventService {
                             width: 'auto',
                             text: `หมายเหตุ:`,
                             bold: true,
-                            decoration: 'underline'
+                            // decoration: 'underline'
                           },
                           {
                             width: 'auto',
@@ -18905,7 +19876,7 @@ export class EventService {
                           {
                             text: 'ส่วนของผู้ใช้บริการ / คู่สัญญา',
                             bold: true,
-                            decoration: 'underline',
+                            // decoration: 'underline',
                             margin: [0, 0, 0, 5]
                           }
                         ],
@@ -18970,96 +19941,27 @@ export class EventService {
                   //     margin: [0, 0, 0, 5],
                   //   },
                   {
-                    stack: [
-                      // { text: `แจ้งโดย ${fromFullname}` },
-                      // fromSignature
-                      //   ? {
-                      //       columns: [
-                      //         { text: '(', width: 'auto', alignment: 'right' },
-                      //         {
-                      //           image: fromSignature, // base64 หรือ path
-                      //           width: 50,
-                      //           alignment: 'center',
-                      //         },
-                      //         { text: ')', width: 'auto', alignment: 'left' },
-                      //       ],
-                      //       columnGap: 15, // ระยะห่างระหว่างวงเล็บกับภาพ
-                      //       margin: [0, 2, 0, 5], // ปรับระยะรอบภาพ
-                      //     }
-                      //   : { text: `(                                   )` },
-                      fromSignature
-                        ? {
-                            columns: [
-                              {
-                                text: 'แจ้งโดย',
-                                width: 'auto',
-                                alignment: 'right'
-                              },
-                              {
-                                image: fromSignature, // base64 หรือ path
-                                width: 50,
-                                alignment: 'center'
-                              }
-                            ],
-                            columnGap: 15, // ระยะห่างระหว่างวงเล็บกับภาพ
-                            margin: [0, 2, 0, 5] // ปรับระยะรอบภาพ
-                          }
-                        : {
-                            text: `แจ้งโดย `
-                          },
-                      {
-                        text: `(${fromFullname})`
-                      },
-                      {
-                        text: `หน่วยงาน ${fromCompany} (ผู้ให้บริการ)`
-                      },
-                      {
-                        text: `เวลา : ${fromDate.format('HH:mm')} น. วันที่/เดือน/ปี: ${fromDate.format('DD')} / ${fromDate.format('MM')} / ${fromDate.format('BB')}`
-                      }
-                    ],
+                    stack: this.pdfSignBlock({
+                      label: 'แจ้งโดย',
+                      signature: fromSignature,
+                      name: fromFullname,
+                      company: fromCompany,
+                      role: 'ผู้ให้บริการ',
+                      timeText: fromDate.format('HH:mm'),
+                      dateText: `${fromDate.format('DD')} / ${fromDate.format('MM')} / ${fromDate.format('BBBB')}`
+                    }),
                     margin: [5, 5, 5, 5]
                   },
                   {
-                    stack: [
-                      // { text: `รับทราบโดย${rdoc1Find?.event_doc_status?.id === 2 ? ' ' : toFullname}` },
-                      // rdoc1Find?.event_doc_status?.id === 5 && toSignature
-                      event_doc_status === 5 && toSignature
-                        ? {
-                            columns: [
-                              {
-                                text: 'รับทราบโดย',
-                                width: 'auto',
-                                alignment: 'right'
-                              },
-                              // { text: 'รับทราบโดย', width: 'auto', alignment: 'right' },
-                              {
-                                image: toSignature, // base64 หรือ path
-                                width: 50,
-                                alignment: 'center'
-                              }
-                              // { text: ')', width: 'auto', alignment: 'left' },
-                            ],
-                            columnGap: 5, // ระยะห่างระหว่างวงเล็บกับภาพ
-                            margin: [0, 2, 0, 5] // ปรับระยะรอบภาพ
-                          }
-                        : {
-                            text: `รับทราบโดย`
-                          },
-                      {
-                        text: event_doc_status === 5 ? `(${toFullname})` : '(…………………………………………………………)'
-                      },
-                      {
-                        text: `หน่วยงาน ${event_doc_status === 2 ? '………………………………………………………………' : toCompany}`
-                      },
-                      {
-                        text: `(ผู้ใช้บริการ/คู่สัญญาของผู้ใช้บริการ/ผู้เกี่ยวข้อง)`,
-                        width: 'auto',
-                        alignment: 'center'
-                      },
-                      {
-                        text: `เวลา : ${event_doc_status === 2 ? ' ' : toDate.format('HH:mm')} น. วันที่/เดือน/ปี: ${event_doc_status === 2 ? ' ' : toDate.format('DD')} / ${event_doc_status === 2 ? ' ' : toDate.format('MM')} / ${event_doc_status === 2 ? ' ' : toDate.format('BB')}`
-                      }
-                    ],
+                    stack: this.pdfSignBlock({
+                      label: 'รับทราบโดย',
+                      signature: event_doc_status === 5 ? toSignature : '',
+                      name: event_doc_status === 5 ? toFullname : '',
+                      company: event_doc_status === 2 ? '' : toCompany,
+                      role: 'ผู้ใช้บริการ/คู่สัญญาของผู้ใช้บริการ/ผู้เกี่ยวข้อง',
+                      timeText: event_doc_status === 2 ? ' ' : toDate ? toDate.format('HH:mm') : ' ',
+                      dateText: event_doc_status === 2 ? ' ' : toDate ? `${toDate.format('DD')} / ${toDate.format('MM')} / ${toDate.format('BBBB')}` : ' '
+                    }),
                     margin: [5, 5, 5, 5]
                   }
                 ]
@@ -19088,6 +19990,19 @@ export class EventService {
         }
       }
 
+      if(dataToGenPdfList.length > 1){
+        const buffer = await this.getPdfBuffer(docDefinition) // แปลงเป็น Buffer แบบ Node.js
+
+        const fileNameEventNumber = event_nember || 'emergency_difficult_day_document';
+        const fileName = rdoc1Find?.document_code ? 
+          `${fileNameEventNumber}-${rdoc1Find?.document_code?.toString()?.padStart(2, '0') || ''}-${groupName}.pdf` :
+          `${fileNameEventNumber}.pdf`;
+        archive.append(buffer, {
+          // name: `offspec_${group_name}.pdf`
+          name: `${fileName}.pdf`
+        })
+      }
+      else{
       if (buff) {
         return new Promise<Buffer>((resolve, reject) => {
           const pdfDocGenerator = pdfMake.createPdf(docDefinition)
@@ -19096,13 +20011,33 @@ export class EventService {
           })
         })
       } else {
+        const fileNameEventNumber = event_nember || 'emergency_difficult_day_document';
+        const fileName = rdoc1Find?.document_code ? 
+          `${fileNameEventNumber}-${rdoc1Find?.document_code?.toString()?.padStart(2, '0') || ''}-${groupName}.pdf` :
+          `${fileNameEventNumber}.pdf`;
         const pdfDocGenerator = pdfMake.createPdf(docDefinition)
         pdfDocGenerator.getBuffer((buffer) => {
           res.setHeader('Content-Type', 'application/pdf')
-          res.setHeader('Content-Disposition', `attachment; filename=offspec_${id}.pdf`)
+          res.setHeader('Content-Disposition', `attachment; filename=${fileName}`)
           res.end(buffer)
         })
       }
+      }
+    }
+      if(dataToGenPdfList.length > 1){
+        if (buff) {
+          return await new Promise<Buffer>((resolve, reject) => {
+            const chunks: Buffer[] = []
+            archive.on('data', (chunk) => chunks.push(chunk))
+            archive.on('end', () => resolve(Buffer.concat(chunks)))
+            archive.on('error', (err) => reject(err))
+            archive.finalize()
+          })
+        } else {
+          await archive.finalize()
+        }
+      }
+    
     } else {
       const archive = archiver('zip')
       !!!buff && res.setHeader('Content-Type', 'application/zip')
@@ -19151,7 +20086,7 @@ export class EventService {
         })
         const rdoc1Find = await this.doc41FindDoc(id, userId, null, group_id)
 
-        const document_code_doc41 = `${findRunnumber?.event_nember}/${rdoc1Find?.document_code || ''}-${groups?.name}`
+        const document_code_doc41 = `${findRunnumber?.event_nember?.replaceAll('EMER', 'EMER2')}-${rdoc1Find?.document_code ? `${rdoc1Find?.document_code.toString().padStart(2, '0')}-${groups?.name}` : 'Auto Gen'}`
 
         const event_document_action = rdoc1Find?.event_document_emer_action
 
@@ -19163,8 +20098,8 @@ export class EventService {
 
         // const toCompany = toAction?.group?.company_name || ''
         const userType_ = toAction?.group?.user_type_id // (userType_ === 3 ? ' Shipper' : "")
-        const toCompany = (toAction?.group?.name && toAction?.group?.name + (userType_ === 3 ? ' Shipper' : "")) || ''
-        const toDate = dayjs(toAction?.create_date).locale('th')
+        const toCompany = (toAction?.group?.name && toAction?.group?.name + (userType_ === 3 ? ' Shipper' : '')) || ''
+        const toDate = toAction ? dayjs(toAction?.create_date).locale('th') : null
         const toSignature = (toAction?.event_doc_status_id !== 1 && toAction?.event_doc_status_id !== 2 && toAction?.event_doc_status_id !== 6 && toAction?.create_by_account?.signature_base_64) || '' //
 
         // ----
@@ -19178,7 +20113,7 @@ export class EventService {
         const event_nember = rdoc1Find?.event_runnumber_emer?.event_nember
         const event_doc_status = rdoc1Find?.event_doc_status?.id // 3 accept, 4 reject, 5 Acknowledge
         const event_runnumber = dayjs(rdoc1Find?.event_date).locale('th')
-        const event_doc_emer_type_id = rdoc1Find?.event_runnumber_emer?.event_doc_emer_type_id 
+        const event_doc_emer_type_id = rdoc1Find?.event_runnumber_emer?.event_doc_emer_type_id
 
         const event_doc_ofo_gas_tranmiss_other = rdoc1Find?.event_runnumber_emer?.event_doc_emer_gas_tranmiss_other || '___________'
         const event_doc_emer_gas_tranmiss_id = rdoc1Find?.event_runnumber_emer?.event_doc_emer_gas_tranmiss_id
@@ -19228,7 +20163,7 @@ export class EventService {
                       alignment: 'right'
                     },
                     {
-                      text: `วันเดือนปีเอกสาร: ……${event_runnumber.format('DD')}…/……${event_runnumber.format('MMM')}……${event_runnumber.format('BBBB')}…………`,
+                      text: `วันเดือนปีเอกสาร: ……${event_runnumber.format('DD')}…/…${event_runnumber.format('MMM')}…/…${event_runnumber.format('BBBB')}…………`,
                       fontSize: 12,
                       alignment: 'right'
                     }
@@ -19264,44 +20199,50 @@ export class EventService {
             },
 
             {
+              // แยกแต่ละตัวเลือกเป็น columns ย่อย เพื่อจัดรูป radio กับข้อความให้อยู่แนวเดียวกัน
               columns: [
                 {
-                  width: 15,
-                  image: event_doc_emer_type_id === 1 ? logoUsed : logoNotUsed, // แทนด้วย base64 string //event_doc_status
-                  verticalAlignment: 'middle',
-                  alignment: 'center',
-                  fit: [12, 12]
-                },
-                {
-                  text: [
+                  width: '*',
+                  columns: [
                     {
-                      text: 'เหตุการณ์ไม่สมดุลอย่างรุนแรง (Difficult Day) ',
+                      width: 15,
+                      image: event_doc_emer_type_id === 1 ? logoUsed : logoNotUsed,
+                      alignment: 'center',
+                      fit: [12, 12],
+                      margin: [0, 4, 0, 0]
+                    },
+                    {
+                      width: '*',
+                      text: 'เหตุการณ์ไม่สมดุลอย่างรุนแรง (Difficult Day)',
                       bold: true,
-                      fontSize: 18
+                      fontSize: 18,
+                      margin: [5, 0, 0, 0]
                     }
                   ],
-                  margin: [5, 0, 0, 0], // เว้นระยะจากรูป
-                  alignment: 'left'
+                  columnGap: 0
                 },
                 {
-                  width: 15,
-                  image: event_doc_emer_type_id === 2 ? logoUsed : logoNotUsed, // แทนด้วย base64 string //event_doc_status
-                  verticalAlignment: 'middle',
-                  alignment: 'center',
-                  fit: [12, 12]
-                },
-                {
-                  text: [
+                  width: '*',
+                  columns: [
                     {
-                      text: 'ภาวะฉุกเฉิน (Emergency) ',
+                      width: 15,
+                      image: event_doc_emer_type_id === 2 ? logoUsed : logoNotUsed,
+                      alignment: 'center',
+                      fit: [12, 12],
+                      margin: [0, 4, 0, 0]
+                    },
+                    {
+                      width: '*',
+                      text: 'ภาวะฉุกเฉิน (Emergency)',
                       bold: true,
-                      fontSize: 18
+                      fontSize: 18,
+                      margin: [5, 0, 0, 0]
                     }
                   ],
-                  margin: [5, 0, 0, 0], // เว้นระยะจากรูป
-                  alignment: 'left'
+                  columnGap: 0
                 }
               ],
+              columnGap: 8,
               margin: [0, 0, 0, 2]
             },
 
@@ -19366,54 +20307,82 @@ export class EventService {
                           margin: [0, 0, 0, 5]
                         },
                         {
+                          // แยกแต่ละตัวเลือกเป็น columns ย่อย + margin บนรูป เพื่อจัดแนวกับข้อความ
                           columns: [
-                            // { width: 'auto', text: `space`, opacity: 0 },
                             {
-                              image: event_doc_emer_gas_tranmiss_id === 1 ? logoUsed : logoNotUsed,
-                              width: 12,
-                              height: 12,
-                              margin: [0, 0, 3, 0]
+                              width: 'auto',
+                              columns: [
+                                {
+                                  width: 15,
+                                  image: event_doc_emer_gas_tranmiss_id === 1 ? logoUsed : logoNotUsed,
+                                  alignment: 'center',
+                                  fit: [12, 12],
+                                  margin: [0, 2, 0, 0]
+                                },
+                                {
+                                  width: 'auto',
+                                  text: 'Onshore East',
+                                  margin: [3, 0, 0, 0]
+                                }
+                              ],
+                              columnGap: 0
                             },
                             {
                               width: 'auto',
-                              text: 'Onshore East'
-                            },
-                            {
-                              image: event_doc_emer_gas_tranmiss_id === 2 ? logoUsed : logoNotUsed,
-                              width: 12,
-                              height: 12,
-                              margin: [0, 0, 3, 0]
-                            },
-                            {
-                              width: 'auto',
-                              text: 'Onshore West'
-                            },
-                            {
-                              image: event_doc_emer_gas_tranmiss_id === 3 ? logoUsed : logoNotUsed,
-                              width: 12,
-                              height: 12,
-                              margin: [0, 0, 3, 0]
-                            },
-                            {
-                              width: 'auto',
-                              text: 'Onshore East - West'
-                            },
-                            {
-                              image: event_doc_emer_gas_tranmiss_id === 4 ? logoUsed : logoNotUsed,
-                              width: 12,
-                              height: 12,
-                              margin: [0, 0, 3, 0]
+                              columns: [
+                                {
+                                  width: 15,
+                                  image: event_doc_emer_gas_tranmiss_id === 2 ? logoUsed : logoNotUsed,
+                                  alignment: 'center',
+                                  fit: [12, 12],
+                                  margin: [0, 2, 0, 0]
+                                },
+                                {
+                                  width: 'auto',
+                                  text: 'Onshore West',
+                                  margin: [3, 0, 0, 0]
+                                }
+                              ],
+                              columnGap: 0
                             },
                             {
                               width: 'auto',
-                              text: 'Other:'
+                              columns: [
+                                {
+                                  width: 15,
+                                  image: event_doc_emer_gas_tranmiss_id === 3 ? logoUsed : logoNotUsed,
+                                  alignment: 'center',
+                                  fit: [12, 12],
+                                  margin: [0, 2, 0, 0]
+                                },
+                                {
+                                  width: 'auto',
+                                  text: 'Onshore East - West',
+                                  margin: [3, 0, 0, 0]
+                                }
+                              ],
+                              columnGap: 0
                             },
                             {
                               width: 'auto',
-                              text: `${event_doc_ofo_gas_tranmiss_other}`
+                              columns: [
+                                {
+                                  width: 15,
+                                  image: event_doc_emer_gas_tranmiss_id === 4 ? logoUsed : logoNotUsed,
+                                  alignment: 'center',
+                                  fit: [12, 12],
+                                  margin: [0, 2, 0, 0]
+                                },
+                                {
+                                  width: 'auto',
+                                  text: `Other: ${event_doc_ofo_gas_tranmiss_other || ''}`,
+                                  margin: [3, 0, 0, 0]
+                                }
+                              ],
+                              columnGap: 0
                             }
                           ],
-                          columnGap: 5,
+                          columnGap: 8,
                           margin: [0, 0, 0, 5]
                         }
                       ],
@@ -19442,7 +20411,7 @@ export class EventService {
                             {
                               text: 'ส่วนของผู้ให้บริการ',
                               bold: true,
-                              decoration: 'underline',
+                              // decoration: 'underline',
                               margin: [0, 0, 0, 5]
                             }
                           ],
@@ -19513,7 +20482,7 @@ export class EventService {
                             {
                               text: `คาดว่าจะแก้ไขปัญหาแล้วเสร็จในวันที่/เวลา: `,
                               bold: true,
-                              decoration: 'underline'
+                              // decoration: 'underline'
                             },
                             {
                               text: (input_expected_day_time && `${input_expected_day_time}`) || '________',
@@ -19544,7 +20513,7 @@ export class EventService {
                               text: 'การสั่งการ: - ',
                               width: 'auto',
                               bold: true,
-                              decoration: 'underline'
+                              // decoration: 'underline'
                             },
                             {
                               image: input_order_ir_id === 1 ? logoUsed : logoNotUsed,
@@ -19622,7 +20591,7 @@ export class EventService {
                               width: 'auto',
                               text: `ปริมาณ: `,
                               bold: true,
-                              decoration: 'underline'
+                              // decoration: 'underline'
                             },
                             {
                               width: 'auto',
@@ -19658,7 +20627,7 @@ export class EventService {
                               width: 'auto',
                               text: `เพิ่มเติม: `,
                               bold: true,
-                              decoration: 'underline'
+                              // decoration: 'underline'
                             },
                             {
                               width: 'auto',
@@ -19677,7 +20646,7 @@ export class EventService {
                               width: 'auto',
                               text: `หมายเหตุ:`,
                               bold: true,
-                              decoration: 'underline'
+                              // decoration: 'underline'
                             },
                             {
                               width: 'auto',
@@ -19714,7 +20683,7 @@ export class EventService {
                             {
                               text: 'ส่วนของผู้ใช้บริการ / คู่สัญญา',
                               bold: true,
-                              decoration: 'underline',
+                              // decoration: 'underline',
                               margin: [0, 0, 0, 5]
                             }
                           ],
@@ -19779,96 +20748,27 @@ export class EventService {
                     //     margin: [0, 0, 0, 5],
                     //   },
                     {
-                      stack: [
-                        // { text: `แจ้งโดย ${fromFullname}` },
-                        // fromSignature
-                        //   ? {
-                        //       columns: [
-                        //         { text: '(', width: 'auto', alignment: 'right' },
-                        //         {
-                        //           image: fromSignature, // base64 หรือ path
-                        //           width: 50,
-                        //           alignment: 'center',
-                        //         },
-                        //         { text: ')', width: 'auto', alignment: 'left' },
-                        //       ],
-                        //       columnGap: 15, // ระยะห่างระหว่างวงเล็บกับภาพ
-                        //       margin: [0, 2, 0, 5], // ปรับระยะรอบภาพ
-                        //     }
-                        //   : { text: `(                                   )` },
-                        fromSignature
-                          ? {
-                              columns: [
-                                {
-                                  text: 'แจ้งโดย ',
-                                  width: 'auto',
-                                  alignment: 'right'
-                                },
-                                {
-                                  image: fromSignature, // base64 หรือ path
-                                  width: 50,
-                                  alignment: 'center'
-                                }
-                              ],
-                              columnGap: 15, // ระยะห่างระหว่างวงเล็บกับภาพ
-                              margin: [0, 2, 0, 5] // ปรับระยะรอบภาพ
-                            }
-                          : {
-                              text: `แจ้งโดย `
-                            },
-                        {
-                          text: `(${fromFullname})`
-                        },
-                        {
-                          text: `หน่วยงาน ${fromCompany} (ผู้ให้บริการ)`
-                        },
-                        {
-                          text: `เวลา : ${fromDate.format('HH:mm')} น. วันที่/เดือน/ปี: ${fromDate.format('DD')} / ${fromDate.format('MM')} / ${fromDate.format('BB')}`
-                        }
-                      ],
+                      stack: this.pdfSignBlock({
+                        label: 'แจ้งโดย',
+                        signature: fromSignature,
+                        name: fromFullname,
+                        company: fromCompany,
+                        role: 'ผู้ให้บริการ',
+                        timeText: fromDate.format('HH:mm'),
+                        dateText: `${fromDate.format('DD')} / ${fromDate.format('MM')} / ${fromDate.format('BBBB')}`
+                      }),
                       margin: [5, 5, 5, 5]
                     },
                     {
-                      stack: [
-                        // { text: `รับทราบโดย${rdoc1Find?.event_doc_status?.id === 2 ? ' ' : toFullname}` },
-                        // rdoc1Find?.event_doc_status?.id === 5 && toSignature
-                        event_doc_status === 5 && toSignature
-                          ? {
-                              columns: [
-                                {
-                                  text: 'รับทราบโดย',
-                                  width: 'auto',
-                                  alignment: 'right'
-                                },
-                                // { text: 'รับทราบโดย', width: 'auto', alignment: 'right' },
-                                {
-                                  image: toSignature, // base64 หรือ path
-                                  width: 50,
-                                  alignment: 'center'
-                                }
-                                // { text: ')', width: 'auto', alignment: 'left' },
-                              ],
-                              columnGap: 5, // ระยะห่างระหว่างวงเล็บกับภาพ
-                              margin: [0, 2, 0, 5] // ปรับระยะรอบภาพ
-                            }
-                          : {
-                              text: `รับทราบโดย`
-                            },
-                        {
-                          text: event_doc_status === 5 ? `(${toFullname})` : '(…………………………………………………………)'
-                        },
-                        {
-                          text: `หน่วยงาน ${event_doc_status === 2 ? '………………………………………………………………' : toCompany}`
-                        },
-                        {
-                          text: `(ผู้ใช้บริการ/คู่สัญญาของผู้ใช้บริการ/ผู้เกี่ยวข้อง)`,
-                          width: 'auto',
-                          alignment: 'center'
-                        },
-                        {
-                          text: `เวลา : ${event_doc_status === 2 ? ' ' : toDate.format('HH:mm')} น. วันที่/เดือน/ปี: ${event_doc_status === 2 ? ' ' : toDate.format('DD')} / ${event_doc_status === 2 ? ' ' : toDate.format('MM')} / ${event_doc_status === 2 ? ' ' : toDate.format('BB')}`
-                        }
-                      ],
+                      stack: this.pdfSignBlock({
+                        label: 'รับทราบโดย',
+                        signature: event_doc_status === 5 ? toSignature : '',
+                        name: event_doc_status === 5 ? toFullname : '',
+                        company: event_doc_status === 2 ? '' : toCompany,
+                        role: 'ผู้ใช้บริการ/คู่สัญญาของผู้ใช้บริการ/ผู้เกี่ยวข้อง',
+                        timeText: event_doc_status === 2 ? ' ' : toDate ? toDate.format('HH:mm') : ' ',
+                        dateText: event_doc_status === 2 ? ' ' : toDate ? `${toDate.format('DD')} / ${toDate.format('MM')} / ${toDate.format('BBBB')}` : ' '
+                      }),
                       margin: [5, 5, 5, 5]
                     }
                   ]
@@ -19899,8 +20799,13 @@ export class EventService {
 
         const buffer = await this.getPdfBuffer(docDefinition) // แปลงเป็น Buffer แบบ Node.js
 
+        const fileNameEventNumber = event_nember || 'emergency_difficult_day_document';
+        const fileName = rdoc1Find?.document_code ? 
+          `${fileNameEventNumber}-${rdoc1Find?.document_code?.toString()?.padStart(2, '0') || ''}-${groups?.name}.pdf` :
+          `${fileNameEventNumber}.pdf`;
         archive.append(buffer, {
-          name: `offspec_${group_name}.pdf`
+          // name: `offspec_${group_name}.pdf`
+          name: `${fileName}.pdf`
         })
       }
       if (buff) {
@@ -20042,7 +20947,7 @@ export class EventService {
     const resDoc = await this.prisma.group.findMany({
       where: {
         user_type_id: {
-          in: [3,4]
+          in: [3, 4]
         }
       },
       select: {
@@ -20127,6 +21032,7 @@ export class EventService {
   async doc5Create(payload: any, userId: any) {
     const {
       event_date,
+      event_doc_status_id,
 
       ref_document,
 
@@ -20192,7 +21098,7 @@ export class EventService {
         event_doc_status: {
           connect: {
             // id: 2
-            id: 1
+            id: event_doc_status_id || 1
           }
         },
         group: {
@@ -20233,6 +21139,16 @@ export class EventService {
       const createEventDocument = await prisma.event_document_emer.create({
         data: tsoCreate,
         include: {
+          event_runnumber_emer: {
+            select: {
+              event_nember: true,
+              event_document_emer: {
+                where: {
+                  event_doc_master_id: 309
+                }
+              }
+            }
+          },
           event_doc_status: true,
           group: true,
           user_type: true,
@@ -20280,7 +21196,7 @@ export class EventService {
           event_doc_status: {
             connect: {
               // id: 2
-              id: 1
+              id: event_doc_status_id || 1
             }
           },
           group: {
@@ -20317,11 +21233,16 @@ export class EventService {
         },
         select: {
           id: true,
+          name: true,
           user_type_id: true
         }
       })
       for (let iShipper = 0; iShipper < shipper.length; iShipper++) {
-        const shipperUserTypeId = groupList.find(group => group.id == shipper[iShipper])?.user_type_id
+        const shipperUserTypeId = groupList.find((group) => group.id == shipper[iShipper])?.user_type_id
+        const groupName = groupList.find((group) => group.id == shipper[iShipper])?.name
+        const document_code_doc5 = `${createEventDocument?.event_runnumber_emer?.event_nember?.replaceAll('EMER', 'EMER3')}-……-${groupName}`
+        const document_code_arr = (createEventDocument?.event_runnumber_emer?.event_document_emer || [])?.find((f: any) => f?.group_id === shipper[iShipper]);
+        const document_code_ref = document_code_arr ? `${createEventDocument?.event_runnumber_emer?.event_nember?.replaceAll('EMER', 'EMER1')}-${document_code_arr?.document_code?.toString()?.padStart(2, '0') || '……'}-${groupName}` : document_code_doc5;
         //
         const shipperCreate = {
           event_date: getTodayNowAdd7(event_date).toDate(),
@@ -20334,7 +21255,7 @@ export class EventService {
           event_doc_status: {
             connect: {
               // id: 2
-              id: 1
+              id: event_doc_status_id || 1
             }
           },
           group: {
@@ -20353,7 +21274,7 @@ export class EventService {
             }
           },
 
-          doc_5_input_ref_doc_at: doc_5_input_ref_doc_at || null,
+          doc_5_input_ref_doc_at: document_code_ref || null,
           doc_5_input_event_date: (doc_5_input_event_date && getTodayNowAdd7(doc_5_input_event_date).toDate()) || null,
           doc_5_input_event_time: doc_5_input_event_time || null,
           doc_5_input_event_summary: doc_5_input_event_summary || null,
@@ -20401,7 +21322,7 @@ export class EventService {
             event_doc_status: {
               connect: {
                 // id: 2
-                id: 1
+                id: event_doc_status_id || 1
               }
             },
             group: {
@@ -20474,7 +21395,12 @@ export class EventService {
         createEventDocument,
         emailUse
       }
-    })
+    },
+    {
+      timeout: 15000,
+      maxWait: 15000
+    }
+  )
 
     const findOnce = await this.emerOnce(result?.createEventRunnumber?.id, userId)
 
@@ -20520,6 +21446,7 @@ export class EventService {
       cc_email,
 
       event_date,
+      event_doc_status_id,
       ref_document,
       doc_5_input_ref_doc_at, //อ้างอิงเอกสารเลขที่
       doc_5_input_event_date, //ช่วงเวลาของเหตุการณ์ วันที่
@@ -20597,6 +21524,7 @@ export class EventService {
       const contractCodeCount = await prisma.event_document_emer.count({
         where: {
           event_runnumber_emer_id: getEventDocument?.event_runnumber_emer?.id,
+          event_doc_master_id: 5,
           document_code: {
             not: null
           }
@@ -20606,6 +21534,8 @@ export class EventService {
       const draftMode = getEventDocument?.event_doc_status_id === 1 ? true : false
 
       // -----
+
+      // let draftNum = draftMode ? contractCodeCount+1 : contractCodeCount
 
       const tsoCreate = {
         doc_5_input_ref_doc_at: draftMode ? doc_5_input_ref_doc_at : getEventDocument?.doc_5_input_ref_doc_at || null,
@@ -20617,6 +21547,7 @@ export class EventService {
         doc_5_input_more_info: draftMode ? doc_5_input_more_info : getEventDocument?.doc_5_input_more_info || null,
 
         longdo_dict: draftMode ? longdo_dict : getEventDocument?.longdo_dict || null,
+        // ...(draftMode ? { document_code: draftNum  } : { }),
 
         event_date: getEventDocument?.event_date || null,
 
@@ -20624,7 +21555,7 @@ export class EventService {
         update_date_num: getTodayNowAdd7().unix(),
         update_by: Number(userId),
 
-        event_doc_status_id: 2 // draftMode | nomal
+        event_doc_status_id: event_doc_status_id || 2 // draftMode | nomal
       }
 
       const updateEventDocument = await prisma.event_document_emer.updateMany({
@@ -20635,7 +21566,6 @@ export class EventService {
       })
 
       let draftNum = contractCodeCount
-    
 
       if (file && file.length > 0) {
         const fileData = file?.map((fileItem: any) => {
@@ -20713,14 +21643,21 @@ export class EventService {
           },
           select: {
             id: true,
+            name: true,
             user_type_id: true
           }
         })
         let nshipper = []
         for (let iShipper = 0; iShipper < shipper.length; iShipper++) {
-        const shipperUserTypeId = groupList.find(group => group.id == shipper[iShipper])?.user_type_id
+          const shipperUserTypeId = groupList.find((group) => group.id == shipper[iShipper])?.user_type_id
+          const groupName = groupList.find((group) => group.id == shipper[iShipper])?.name
+          const document_code_num = draftNum + 1
+          const document_code_doc5 = `${getEventDocumentNew?.event_runnumber_emer?.event_nember?.replaceAll('EMER', 'EMER3')}-${document_code_num.toString().padStart(2, '0')}-${groupName}`
+          const document_code_arr = (getEventDocumentNew?.event_runnumber_emer?.event_document_emer || [])?.filter((f: any) => f?.event_doc_master_id === 309)?.find((f: any) => f?.group_id === shipper[iShipper]);
+          const document_code_ref = document_code_arr ? `${getEventDocumentNew?.event_runnumber_emer?.event_nember?.replaceAll('EMER', 'EMER1')}-${document_code_arr?.document_code?.toString()?.padStart(2, '0') || '……'}-${groupName}` : document_code_doc5;
+
           const shipperCreate = {
-            document_code: draftNum + 1,
+            document_code: document_code_num,
             ref_document: getEventDocumentNew?.id,
             event_runnumber_emer: {
               connect: {
@@ -20729,7 +21666,7 @@ export class EventService {
             },
             event_doc_status: {
               connect: {
-                id: 2
+                id: event_doc_status_id || 2
               }
             },
             group: {
@@ -20748,7 +21685,7 @@ export class EventService {
               }
             },
 
-            doc_5_input_ref_doc_at: doc_5_input_ref_doc_at || null,
+            doc_5_input_ref_doc_at: document_code_ref || null,
             doc_5_input_event_date: doc_5_input_event_date || null,
             doc_5_input_event_time: doc_5_input_event_time || null,
             doc_5_input_event_summary: doc_5_input_event_summary || null,
@@ -20798,7 +21735,7 @@ export class EventService {
               },
               event_doc_status: {
                 connect: {
-                  id: draftMode ? 1 : 2
+                  id: event_doc_status_id || 2
                 }
               },
               group: {
@@ -20808,7 +21745,7 @@ export class EventService {
               },
               user_type: {
                 connect: {
-                  id: shipperUserTypeId ||3
+                  id: shipperUserTypeId || 3
                 }
               },
               event_doc_master: {
@@ -20926,14 +21863,20 @@ export class EventService {
           },
           select: {
             id: true,
+            name: true,
             user_type_id: true
           }
         })
         for (let iShipper = 0; iShipper < nshipper.length; iShipper++) {
-          const shipperUserTypeId = groupList.find(group => group.id == nshipper[iShipper])?.user_type_id
+          const shipperUserTypeId = groupList.find((group) => group.id == nshipper[iShipper])?.user_type_id
+          const groupName = groupList.find((group) => group.id == nshipper[iShipper])?.name
+          const document_code_num = draftNum + 1
+          const document_code_doc5 = `${getEventDocumentNew?.event_runnumber_emer?.event_nember?.replaceAll('EMER', 'EMER3')}-${document_code_num.toString().padStart(2, '0')}-${groupName}`
+          const document_code_arr = (getEventDocumentNew?.event_runnumber_emer?.event_document_emer || [])?.filter((f: any) => f?.event_doc_master_id === 309)?.find((f: any) => f?.group_id === nshipper[iShipper]);
+          const document_code_ref = document_code_arr ? `${getEventDocumentNew?.event_runnumber_emer?.event_nember?.replaceAll('EMER', 'EMER1')}-${document_code_arr?.document_code?.toString()?.padStart(2, '0') || '……'}-${groupName}` : document_code_doc5;
           //
           const shipperCreate = {
-            document_code: draftNum + 1,
+            document_code: document_code_num,
             ref_document: getEventDocumentNew?.id,
             event_runnumber_emer: {
               connect: {
@@ -20942,7 +21885,7 @@ export class EventService {
             },
             event_doc_status: {
               connect: {
-                id: 2
+                id: event_doc_status_id || 2
               }
             },
             group: {
@@ -20961,7 +21904,7 @@ export class EventService {
               }
             },
 
-            doc_5_input_ref_doc_at: getEventDocumentNew?.doc_5_input_ref_doc_at || null,
+            doc_5_input_ref_doc_at: document_code_ref || null,
             doc_5_input_event_date: getEventDocumentNew?.doc_5_input_event_date || null,
             doc_5_input_event_time: getEventDocumentNew?.doc_5_input_event_time || null,
             doc_5_input_event_summary: getEventDocumentNew?.doc_5_input_event_summary || null,
@@ -21011,7 +21954,7 @@ export class EventService {
               },
               event_doc_status: {
                 connect: {
-                  id: draftMode ? 1 : 2
+                  id: event_doc_status_id || 2
                 }
               },
               group: {
@@ -21086,7 +22029,12 @@ export class EventService {
           emailUse
         }
       }
-    })
+    },
+    {
+      timeout: 15000,
+      maxWait: 15000
+    }
+    )
 
     const findOnce = await this.emerOnce(result?.createEventRunnumber?.id, userId)
 
@@ -21118,7 +22066,9 @@ export class EventService {
       }
     })
 
+    if(event_doc_status_id != 1){
     await this.sendEmailCondition(result?.emailUse, findOnce, payload, 5, userId)
+    }
 
     return findOnce
   }
@@ -21161,7 +22111,7 @@ export class EventService {
     const groupId = group?.id
 
     const result =
-      (userTypeId === 3 || userTypeId === 4)
+      userTypeId === 3 || userTypeId === 4
         ? await this.prisma.event_document_emer.findFirst({
             where: {
               event_runnumber_emer_id: Number(id),
@@ -21293,7 +22243,7 @@ export class EventService {
                     },
                     where: {
                       user_type_id: {
-                        in: [3,4]
+                        in: [3, 4]
                       },
                       event_doc_master_id: 5
                     }
@@ -21622,6 +22572,7 @@ export class EventService {
         group: true,
         group_id: true,
         doc_5_input_event_date: true,
+        document_code: true,
         event_runnumber_emer: {
           include: {
             event_doc_emer_type: true,
@@ -21636,7 +22587,7 @@ export class EventService {
         account_manage: {
           some: {
             user_type_id: {
-              in: [3,4]
+              in: [3, 4]
             },
             account_role: {
               some: {
@@ -21682,6 +22633,11 @@ export class EventService {
       const emailNotificationData = await emailNotificationDAM(this.prisma, 38) // emailNotificationData?.subject subject: emailNotificationData?.subject || "", detail: emailNotificationData?.detail || "",
       const tsoMail = await emailGetpermissionEmailTSO(this.prisma, 106) // menus_id event 105 | (doc 1 2 3) Off-spec Gas 107 | (doc 3.9 4 5 6) Emergency/Difficult Day 106 | (doc 7 8) OFO 1013
 
+      const fileNameEventNumber = docId?.event_runnumber_emer?.event_nember?.replaceAll('EMER', 'EMER3') || 'emergency_difficult_day_document';
+      const fileName = docId?.document_code ? 
+        `${fileNameEventNumber}-${docId?.document_code?.toString()?.padStart(2, '0') || ''}-${docId?.group?.name || ''}.pdf` :
+        `${fileNameEventNumber}.pdf`;
+
       const originalData = {
         cc: null,
         header: header,
@@ -21700,7 +22656,8 @@ export class EventService {
           </ul>
         </div>
         `,
-        filename: 'emergency_difficult_day_document.pdf',
+        // filename: 'emergency_difficult_day_document.pdf',
+        filename: fileName,
         contentType: 'application/pdf'
       }
       await sendEmailProviderCustomDocs(originalData)
@@ -21709,7 +22666,7 @@ export class EventService {
     return findOnce
   }
 
-  async doc5PDF(id: any, userId: any, res: any, shipperIds?: any, buff?: any) {
+  async doc5PDF(id: any, userId: any, res: any, shipperIds?: any, buff?: any, previewDocument?: any) {
     const logoImage = `data:image/png;base64,${logoPtt}`
     const logoUsed = `data:image/png;base64,${used}`
     const logoNotUsed = `data:image/png;base64,${notUsed}`
@@ -21738,23 +22695,38 @@ export class EventService {
         }
       }
     })
-    const userTypeId = group?.user_type?.id
+    const userTypeId = previewDocument ? 3 : group?.user_type?.id
     const groupId = group?.id
     if (userTypeId === 3 || userTypeId === 4) {
-      const findRunnumber = await this.prisma.event_runnumber_emer?.findFirst({
+      const findRunnumber = previewDocument?.event_runnumber_emer ?? (await this.prisma.event_runnumber_emer?.findFirst({
         where: {
           event_document_emer: {
             some: {
               id: Number(id)
             }
           }
+        },
+        include: {
+          event_document_emer: {
+            select: {
+              document_code: true,
+              event_doc_master_id: true,
+              event_doc_status_id: true,
+              user_type_id: true,
+              group: true
+            }
+          }
         }
-      })
-      const rdoc1Find = await this.doc5Find(findRunnumber?.id, userId, null, shipperIds)
+      }))
+
+      const rdoc1Find = previewDocument ?? (await this.doc5Find(findRunnumber?.id, userId, null, shipperIds))
 
       const groupName = group?.name
-      const document_code_doc5 = `${findRunnumber?.event_nember}/${rdoc1Find?.document_code || ''}-${groupName}`
+      const document_code_doc5 = `${findRunnumber?.event_nember?.replaceAll('EMER', 'EMER3')}-${rdoc1Find?.document_code ? `${rdoc1Find?.document_code.toString().padStart(2, '0')}-${groupName}` : 'Auto Gen'}`
 
+      const fEmerDoc1 = findRunnumber?.event_document_emer?.filter((f: any) => f?.event_doc_master_id === 309)
+      const document_code_arr = (fEmerDoc1 || [])?.find((f: any) => f?.group?.id === groupId)
+      const document_code = document_code_arr ? `${findRunnumber?.event_nember?.replaceAll('EMER', 'EMER1')}-${document_code_arr?.document_code?.toString()?.padStart(2, '0') || '……'}-${groupName}` : document_code_doc5
       const event_document_action = rdoc1Find?.event_document_emer_action
 
       const toAction = event_document_action?.find((f: any) => (f?.user_type_id === 3 || f?.user_type_id === 4) && f?.group_id === groupId)
@@ -21762,7 +22734,7 @@ export class EventService {
 
       // const toCompany = toAction?.group?.company_name || ''
       const userType_ = toAction?.group?.user_type_id // (userType_ === 3 ? ' Shipper' : "")
-      const toCompany = (toAction?.group?.name && toAction?.group?.name + (userType_ === 3 ? ' Shipper' : "")) || ''
+      const toCompany = (toAction?.group?.name && toAction?.group?.name + (userType_ === 3 ? ' Shipper' : '')) || ''
       const toDate = dayjs(toAction?.create_date).locale('th')
       const toSignature = (toAction?.event_doc_status_id !== 1 && toAction?.event_doc_status_id !== 2 && toAction?.create_by_account?.signature_base_64) || '' //
 
@@ -21778,7 +22750,7 @@ export class EventService {
       const event_doc_status = rdoc1Find?.event_doc_status?.id // 3 accept, 4 reject, 5 Acknowledge
       const event_runnumber = dayjs(rdoc1Find?.event_date).locale('th')
 
-      const input_ref_doc_at = rdoc1Find?.doc_5_input_ref_doc_at || '' //อ้างอิงเอกสารเลขที่
+      const input_ref_doc_at = document_code_arr ? document_code : rdoc1Find?.doc_5_input_ref_doc_at || '' //อ้างอิงเอกสารเลขที่
       const input_event_date = (rdoc1Find?.doc_5_input_event_date && `${dayjs(rdoc1Find?.doc_5_input_event_date).locale('th').format('DD')} ${dayjs(rdoc1Find?.doc_5_input_event_date).locale('th').format('MMM')} ${dayjs(rdoc1Find?.doc_5_input_event_date).locale('th').format('BBBB')}`) || '' //ช่วงเวลาของเหตุการณ์ วันที่
       const input_event_time = rdoc1Find?.doc_5_input_event_time || '' //ช่วงเวลาของเหตุการณ์ เวลา
       const input_event_summary = rdoc1Find?.doc_5_input_event_summary || '' //ช่วงเวลาของเหตุการณ์ สรุปการแก้ไขปัญหา
@@ -21815,7 +22787,7 @@ export class EventService {
                     alignment: 'right'
                   },
                   {
-                    text: `วันเดือนปีเอกสาร: ……${event_runnumber.format('DD')}…/……${event_runnumber.format('MMM')}……${event_runnumber.format('BBBB')}…………`,
+                    text: `วันเดือนปีเอกสาร: ……${event_runnumber.format('DD')}…/…${event_runnumber.format('MMM')}…/…${event_runnumber.format('BBBB')}…………`,
                     fontSize: 12,
                     alignment: 'right'
                   }
@@ -22086,96 +23058,27 @@ export class EventService {
               body: [
                 [
                   {
-                    stack: [
-                      // { text: `แจ้งโดย ${fromFullname}` },
-                      // fromSignature
-                      //   ? {
-                      //       columns: [
-                      //         { text: '(', width: 'auto', alignment: 'right' },
-                      //         {
-                      //           image: fromSignature, // base64 หรือ path
-                      //           width: 50,
-                      //           alignment: 'center',
-                      //         },
-                      //         { text: ')', width: 'auto', alignment: 'left' },
-                      //       ],
-                      //       columnGap: 15, // ระยะห่างระหว่างวงเล็บกับภาพ
-                      //       margin: [0, 2, 0, 5], // ปรับระยะรอบภาพ
-                      //     }
-                      //   : { text: `(                                   )` },
-                      fromSignature
-                        ? {
-                            columns: [
-                              {
-                                text: 'แจ้งโดย ',
-                                width: 'auto',
-                                alignment: 'right'
-                              },
-                              {
-                                image: fromSignature, // base64 หรือ path
-                                width: 50,
-                                alignment: 'center'
-                              }
-                            ],
-                            columnGap: 15, // ระยะห่างระหว่างวงเล็บกับภาพ
-                            margin: [0, 2, 0, 5] // ปรับระยะรอบภาพ
-                          }
-                        : {
-                            text: `แจ้งโดย `
-                          },
-                      {
-                        text: fromFullname ? `( ${fromFullname} )` : `(                                   )`
-                      },
-                      {
-                        text: `หน่วยงาน ${fromCompany} (ผู้ให้บริการ)`
-                      },
-                      {
-                        text: `เวลา : ${fromDate.format('HH:mm')} น. วันที่/เดือน/ปี: ${fromDate.format('DD')} / ${fromDate.format('MM')} / ${fromDate.format('BB')}`
-                      }
-                    ],
+                    stack: this.pdfSignBlock({
+                      label: 'แจ้งโดย',
+                      signature: fromSignature,
+                      name: fromFullname,
+                      company: fromCompany,
+                      role: 'ผู้ให้บริการ',
+                      timeText: fromDate.format('HH:mm'),
+                      dateText: `${fromDate.format('DD')} / ${fromDate.format('MM')} / ${fromDate.format('BBBB')}`
+                    }),
                     margin: [5, 5, 5, 5]
                   },
                   {
-                    stack: [
-                      // { text: `รับทราบโดย${rdoc1Find?.event_doc_status?.id === 2 ? ' ' : toFullname}` },
-                      // rdoc1Find?.event_doc_status?.id === 5 && toSignature
-                      event_doc_status === 5 && toSignature
-                        ? {
-                            columns: [
-                              {
-                                text: 'รับทราบโดย',
-                                width: 'auto',
-                                alignment: 'right'
-                              },
-                              // { text: 'รับทราบโดย', width: 'auto', alignment: 'right' },
-                              {
-                                image: toSignature, // base64 หรือ path
-                                width: 50,
-                                alignment: 'center'
-                              }
-                              // { text: ')', width: 'auto', alignment: 'left' },
-                            ],
-                            columnGap: 5, // ระยะห่างระหว่างวงเล็บกับภาพ
-                            margin: [0, 2, 0, 5] // ปรับระยะรอบภาพ
-                          }
-                        : {
-                            text: `รับทราบโดย`
-                          },
-                      {
-                        text: event_doc_status === 5 ? `(${toFullname})` : '(…………………………………………………………)'
-                      },
-                      {
-                        text: `หน่วยงาน ${event_doc_status === 2 ? '………………………………………………………………' : toCompany}`
-                      },
-                      {
-                        text: `(ผู้ใช้บริการ)`,
-                        width: 'auto',
-                        alignment: 'center'
-                      },
-                      {
-                        text: `เวลา : ${event_doc_status === 2 ? ' ' : toDate.format('HH:mm')} น. วันที่/เดือน/ปี: ${event_doc_status === 2 ? ' ' : toDate.format('DD')} / ${event_doc_status === 2 ? ' ' : toDate.format('MM')} / ${event_doc_status === 2 ? ' ' : toDate.format('BB')}`
-                      }
-                    ],
+                    stack: this.pdfSignBlock({
+                      label: 'รับทราบโดย',
+                      signature: event_doc_status === 5 ? toSignature : '',
+                      name: event_doc_status === 5 ? toFullname : '',
+                      company: event_doc_status === 2 ? '' : toCompany,
+                      role: 'ผู้ใช้บริการ',
+                      timeText: event_doc_status === 2 ? ' ' : toDate.format('HH:mm'),
+                      dateText: event_doc_status === 2 ? ' ' : `${toDate.format('DD')} / ${toDate.format('MM')} / ${toDate.format('BBBB')}`
+                    }),
                     margin: [5, 5, 5, 5]
                   }
                 ]
@@ -22212,10 +23115,14 @@ export class EventService {
           })
         })
       } else {
+        const fileNameEventNumber = event_nember || 'emergency_difficult_day_document';
+        const fileName = rdoc1Find?.document_code ? 
+          `${fileNameEventNumber}-${rdoc1Find?.document_code?.toString()?.padStart(2, '0') || ''}-${groupName}.pdf` :
+          `${fileNameEventNumber}.pdf`;
         const pdfDocGenerator = pdfMake.createPdf(docDefinition)
         pdfDocGenerator.getBuffer((buffer) => {
           res.setHeader('Content-Type', 'application/pdf')
-          res.setHeader('Content-Disposition', `attachment; filename=offspec_${id}.pdf`)
+          res.setHeader('Content-Disposition', `attachment; filename=${fileName}`)
           res.end(buffer)
         })
       }
@@ -22260,10 +23167,30 @@ export class EventService {
                 id: Number(id)
               }
             }
+          },
+          include: {
+            event_document_emer: {
+              select: {
+                id: true,
+                document_code: true,
+                event_doc_master_id: true,
+                event_doc_status_id: true,
+                user_type_id: true,
+                doc_5_input_ref_doc_at: true,
+                group: true
+              }
+            }
           }
         })
+        const event_nember = findRunnumber?.event_nember?.replaceAll('EMER', 'EMER3')
+        const fEmerDoc1 = findRunnumber?.event_document_emer?.filter((f: any) => f?.event_doc_master_id === 309)
+        const fEmerDoc5 = findRunnumber?.event_document_emer?.filter((f: any) => f?.event_doc_master_id === 5)?.find((f: any) => f?.group?.id === groupId)
+
         const rdoc1Find = await this.doc5Find(findRunnumber?.id, userId, null, group_id)
-        const document_code_doc5 = `${findRunnumber?.event_nember}/${rdoc1Find?.document_code || ''}-${groups?.name}`
+        const document_code_doc5 = `${event_nember}-${rdoc1Find?.document_code ? `${rdoc1Find?.document_code.toString().padStart(2, '0')}-${groups?.name}` : 'Auto Gen'}`
+
+        const document_code_arr = (fEmerDoc1 || [])?.find((f: any) => f?.group?.id === groupId)
+        const document_code = document_code_arr ? `${findRunnumber?.event_nember?.replaceAll('EMER', 'EMER1')}-${document_code_arr?.document_code?.toString()?.padStart(2, '0') || '……'}-${groups?.name}` : document_code_doc5
 
         const event_document_action = rdoc1Find?.event_document_emer_action
 
@@ -22272,7 +23199,7 @@ export class EventService {
 
         // const toCompany = toAction?.group?.company_name || ''
         const userType_ = toAction?.group?.user_type_id // (userType_ === 3 ? ' Shipper' : "")
-        const toCompany = (toAction?.group?.name && toAction?.group?.name + (userType_ === 3 ? ' Shipper' : "")) || ''
+        const toCompany = (toAction?.group?.name && toAction?.group?.name + (userType_ === 3 ? ' Shipper' : '')) || ''
         const toDate = dayjs(toAction?.create_date).locale('th')
         const toSignature = (toAction?.event_doc_status_id !== 1 && toAction?.event_doc_status_id !== 2 && toAction?.create_by_account?.signature_base_64) || '' //
 
@@ -22284,11 +23211,10 @@ export class EventService {
 
         const fromDate = dayjs(rdoc1Find?.create_date).locale('th')
 
-        const event_nember = rdoc1Find?.event_runnumber_emer?.event_nember
         const event_doc_status = rdoc1Find?.event_doc_status?.id // 3 accept, 4 reject, 5 Acknowledge
         const event_runnumber = dayjs(rdoc1Find?.event_date).locale('th')
 
-        const input_ref_doc_at = rdoc1Find?.doc_5_input_ref_doc_at || '' //อ้างอิงเอกสารเลขที่
+        const input_ref_doc_at = document_code_arr ? document_code : fEmerDoc5 ? (fEmerDoc5?.doc_5_input_ref_doc_at || '') : (rdoc1Find?.doc_5_input_ref_doc_at || ''); //อ้างอิงเอกสารเลขที่
         const input_event_date = (rdoc1Find?.doc_5_input_event_date && `${dayjs(rdoc1Find?.doc_5_input_event_date).locale('th').format('DD')} ${dayjs(rdoc1Find?.doc_5_input_event_date).locale('th').format('MMM')} ${dayjs(rdoc1Find?.doc_5_input_event_date).locale('th').format('BBBB')}`) || '' //ช่วงเวลาของเหตุการณ์ วันที่
         const input_event_time = rdoc1Find?.doc_5_input_event_time || '' //ช่วงเวลาของเหตุการณ์ เวลา
         const input_event_summary = rdoc1Find?.doc_5_input_event_summary || '' //ช่วงเวลาของเหตุการณ์ สรุปการแก้ไขปัญหา
@@ -22325,7 +23251,7 @@ export class EventService {
                       alignment: 'right'
                     },
                     {
-                      text: `วันเดือนปีเอกสาร: ……${event_runnumber.format('DD')}…/……${event_runnumber.format('MMM')}……${event_runnumber.format('BBBB')}…………`,
+                      text: `วันเดือนปีเอกสาร: ……${event_runnumber.format('DD')}…/…${event_runnumber.format('MMM')}…/…${event_runnumber.format('BBBB')}…………`,
                       fontSize: 12,
                       alignment: 'right'
                     }
@@ -22596,96 +23522,27 @@ export class EventService {
                 body: [
                   [
                     {
-                      stack: [
-                        // { text: `แจ้งโดย ${fromFullname}` },
-                        // fromSignature
-                        //   ? {
-                        //       columns: [
-                        //         { text: '(', width: 'auto', alignment: 'right' },
-                        //         {
-                        //           image: fromSignature, // base64 หรือ path
-                        //           width: 50,
-                        //           alignment: 'center',
-                        //         },
-                        //         { text: ')', width: 'auto', alignment: 'left' },
-                        //       ],
-                        //       columnGap: 15, // ระยะห่างระหว่างวงเล็บกับภาพ
-                        //       margin: [0, 2, 0, 5], // ปรับระยะรอบภาพ
-                        //     }
-                        //   : { text: `(                                   )` },
-                        fromSignature
-                          ? {
-                              columns: [
-                                {
-                                  text: 'แจ้งโดย ', // https://app.clickup.com/t/86eum0nzh
-                                  width: 'auto',
-                                  alignment: 'right'
-                                },
-                                {
-                                  image: fromSignature, // base64 หรือ path
-                                  width: 50,
-                                  alignment: 'center'
-                                }
-                              ],
-                              columnGap: 15, // ระยะห่างระหว่างวงเล็บกับภาพ
-                              margin: [0, 2, 0, 5] // ปรับระยะรอบภาพ
-                            }
-                          : {
-                              text: `แจ้งโดย `
-                            },
-                        {
-                          text: fromFullname ? `( ${fromFullname} )` : `(                                   )`
-                        },
-                        {
-                          text: `หน่วยงาน ${fromCompany} (ผู้ให้บริการ)`
-                        },
-                        {
-                          text: `เวลา : ${fromDate.format('HH:mm')} น. วันที่/เดือน/ปี: ${fromDate.format('DD')} / ${fromDate.format('MM')} / ${fromDate.format('BB')}`
-                        }
-                      ],
+                      stack: this.pdfSignBlock({
+                        label: 'แจ้งโดย',
+                        signature: fromSignature,
+                        name: fromFullname,
+                        company: fromCompany,
+                        role: 'ผู้ให้บริการ',
+                        timeText: fromDate.format('HH:mm'),
+                        dateText: `${fromDate.format('DD')} / ${fromDate.format('MM')} / ${fromDate.format('BBBB')}`
+                      }),
                       margin: [5, 5, 5, 5]
                     },
                     {
-                      stack: [
-                        // { text: `รับทราบโดย${rdoc1Find?.event_doc_status?.id === 2 ? ' ' : toFullname}` },
-                        // rdoc1Find?.event_doc_status?.id === 5 && toSignature
-                        event_doc_status === 5 && toSignature
-                          ? {
-                              columns: [
-                                {
-                                  text: 'รับทราบโดย',
-                                  width: 'auto',
-                                  alignment: 'right'
-                                },
-                                // { text: 'รับทราบโดย', width: 'auto', alignment: 'right' },
-                                {
-                                  image: toSignature, // base64 หรือ path
-                                  width: 50,
-                                  alignment: 'center'
-                                }
-                                // { text: ')', width: 'auto', alignment: 'left' },
-                              ],
-                              columnGap: 5, // ระยะห่างระหว่างวงเล็บกับภาพ
-                              margin: [0, 2, 0, 5] // ปรับระยะรอบภาพ
-                            }
-                          : {
-                              text: `รับทราบโดย`
-                            },
-                        {
-                          text: event_doc_status === 5 ? `(${toFullname})` : '(…………………………………………………………)'
-                        },
-                        {
-                          text: `หน่วยงาน ${event_doc_status === 2 ? '………………………………………………………………' : toCompany}`
-                        },
-                        {
-                          text: `(ผู้ใช้บริการ)`,
-                          width: 'auto',
-                          alignment: 'center'
-                        },
-                        {
-                          text: `เวลา : ${event_doc_status === 2 ? ' ' : toDate.format('HH:mm')} น. วันที่/เดือน/ปี: ${event_doc_status === 2 ? ' ' : toDate.format('DD')} / ${event_doc_status === 2 ? ' ' : toDate.format('MM')} / ${event_doc_status === 2 ? ' ' : toDate.format('BB')}`
-                        }
-                      ],
+                      stack: this.pdfSignBlock({
+                        label: 'รับทราบโดย',
+                        signature: event_doc_status === 5 ? toSignature : '',
+                        name: event_doc_status === 5 ? toFullname : '',
+                        company: event_doc_status === 2 ? '' : toCompany,
+                        role: 'ผู้ใช้บริการ',
+                        timeText: event_doc_status === 2 ? ' ' : toDate.format('HH:mm'),
+                        dateText: event_doc_status === 2 ? ' ' : `${toDate.format('DD')} / ${toDate.format('MM')} / ${toDate.format('BBBB')}`
+                      }),
                       margin: [5, 5, 5, 5]
                     }
                   ]
@@ -22715,9 +23572,14 @@ export class EventService {
         }
 
         const buffer = await this.getPdfBuffer(docDefinition) // แปลงเป็น Buffer แบบ Node.js
+        const fileNameEventNumber = event_nember || 'emergency_difficult_day_document';
+        const fileName = rdoc1Find?.document_code ? 
+          `${fileNameEventNumber}-${rdoc1Find?.document_code?.toString()?.padStart(2, '0') || ''}-${groups?.name}.pdf` :
+          `${fileNameEventNumber}.pdf`;
 
         archive.append(buffer, {
-          name: `offspec_${group_name}.pdf`
+          // name: `offspec_${group_name}.pdf`
+          name: fileName
         })
       }
       if (buff) {
@@ -22856,7 +23718,7 @@ export class EventService {
     const shipperMaster = await this.prisma.group.findMany({
       where: {
         user_type_id: {
-          in: [3,4]
+          in: [3, 4]
         }
       },
       select: {
@@ -22913,7 +23775,7 @@ export class EventService {
                   },
                   where: {
                     user_type_id: {
-                      in: [3,4]
+                      in: [3, 4]
                     }
                   }
                 }
@@ -23050,6 +23912,7 @@ export class EventService {
   async doc6Create(payload: any, userId: any) {
     const {
       event_date,
+      event_doc_status_id,
       ref_document,
 
       doc_6_input_ref_doc_at, //อ้างอิงเอกสารเลขที่
@@ -23141,7 +24004,7 @@ export class EventService {
           },
           event_doc_status: {
             connect: {
-              id: 1
+              id: event_doc_status_id || 1
             }
           },
           group: {
@@ -23179,6 +24042,16 @@ export class EventService {
         const createEventDocument = await prisma.event_document_emer.create({
           data: tsoCreate,
           include: {
+            event_runnumber_emer: {
+              select: {
+                event_nember: true,
+                event_document_emer: {
+                  where: {
+                    event_doc_master_id: 309
+                  }
+                }
+              }
+            },
             event_doc_status: true,
             group: true,
             user_type: true,
@@ -23201,10 +24074,10 @@ export class EventService {
           }
         })
 
-        const shipperIdList : number[] = (gas_shipper || []).flatMap((gasShipper: any) => gasShipper.shipper).filter(Number)
+        const shipperIdList: number[] = (gas_shipper || []).flatMap((gasShipper: any) => gasShipper.shipper).filter(Number)
         const uniqueShipperIdSet: Set<number> = new Set(shipperIdList)
         const uniqueShipperIdList: number[] = Array.from(uniqueShipperIdSet)
-        
+
         const groupList = await this.prisma.group.findMany({
           where: {
             id: {
@@ -23213,6 +24086,7 @@ export class EventService {
           },
           select: {
             id: true,
+            name: true,
             user_type_id: true
           }
         })
@@ -23245,97 +24119,101 @@ export class EventService {
                 }
               }
             })
-            
-            if(gas_shipper[i]){
-            for (let iShipper = 0; iShipper < (gas_shipper[i].shipper || []).length; iShipper++) {
-              const shipperUserTypeId = groupList.find(group => group.id == gas_shipper[i].shipper[iShipper])?.user_type_id
-              const findDocShipper = await prisma.event_document_emer.findFirst({
-                where: {
-                  ref_document: createEventDocument?.id,
-                  group_id: gas_shipper[i].shipper[iShipper]
-                }
-              })
-              if (findDocShipper) {
-                await prisma.event_doc_gas_shipper_match.create({
-                  data: {
-                    event_document_emer_id: findDocShipper?.id,
-                    event_doc_gas_shipper_id: gas_shipper_create?.id
+
+            if (gas_shipper[i]) {
+              for (let iShipper = 0; iShipper < (gas_shipper[i].shipper || []).length; iShipper++) {
+                const shipperUserTypeId = groupList.find((group) => group.id == gas_shipper[i].shipper[iShipper])?.user_type_id
+                const groupName = groupList.find((group) => group.id == gas_shipper[i].shipper[iShipper])?.name
+                const document_code_doc6 = `${createEventDocument?.event_runnumber_emer?.event_nember?.replaceAll('EMER', 'EMER4')}-……-${groupName}`
+                const document_code_arr = (createEventDocument?.event_runnumber_emer?.event_document_emer || [])?.find((f: any) => f?.group_id === gas_shipper[i].shipper[iShipper]);
+                const document_code_ref = document_code_arr ? `${createEventDocument?.event_runnumber_emer?.event_nember?.replaceAll('EMER', 'EMER1')}-${document_code_arr?.document_code?.toString()?.padStart(2, '0') || '……'}-${groupName}` : document_code_doc6;
+                const findDocShipper = await prisma.event_document_emer.findFirst({
+                  where: {
+                    ref_document: createEventDocument?.id,
+                    group_id: gas_shipper[i].shipper[iShipper]
                   }
                 })
-              } else {
-                const shipperCreate = {
-                  event_date: getTodayNowAdd7(event_date).toDate(),
-                  ref_document: createEventDocument?.id,
-                  event_runnumber_emer: {
-                    connect: {
-                      id: createEventRunnumber?.id
+                if (findDocShipper) {
+                  await prisma.event_doc_gas_shipper_match.create({
+                    data: {
+                      event_document_emer_id: findDocShipper?.id,
+                      event_doc_gas_shipper_id: gas_shipper_create?.id
                     }
-                  },
-                  event_doc_status: {
-                    connect: {
-                      // id: 2
-                      id: 1
-                    }
-                  },
-                  group: {
-                    connect: {
-                      id: gas_shipper[i].shipper[iShipper]
-                    }
-                  },
-                  user_type: {
-                    connect: {
-                      id: shipperUserTypeId || 3
-                    }
-                  },
-                  event_doc_master: {
-                    connect: {
-                      id: 6
-                    }
-                  },
+                  })
+                } else {
+                  const shipperCreate = {
+                    event_date: getTodayNowAdd7(event_date).toDate(),
+                    ref_document: createEventDocument?.id,
+                    event_runnumber_emer: {
+                      connect: {
+                        id: createEventRunnumber?.id
+                      }
+                    },
+                    event_doc_status: {
+                      connect: {
+                        // id: 2
+                        id: event_doc_status_id || 1
+                      }
+                    },
+                    group: {
+                      connect: {
+                        id: gas_shipper[i].shipper[iShipper]
+                      }
+                    },
+                    user_type: {
+                      connect: {
+                        id: shipperUserTypeId || 3
+                      }
+                    },
+                    event_doc_master: {
+                      connect: {
+                        id: 6
+                      }
+                    },
 
-                  doc_6_input_ref_doc_at: doc_6_input_ref_doc_at || null, //อ้างอิงเอกสารเลขที่
-                  doc_6_input_when_date: (doc_6_input_when_date && getTodayNowAdd7(doc_6_input_when_date).toDate()) || null, //ช่วงเวลาของเหตุการณ์ วันที่
-                  doc_6_input_when_time: doc_6_input_when_time || null, //ช่วงเวลาของเหตุการณ์ เวลา
-                  doc_6_input_note: doc_6_input_note || null, // หมายเหตุ
+                    doc_6_input_ref_doc_at: document_code_ref || null, //อ้างอิงเอกสารเลขที่
+                    doc_6_input_when_date: (doc_6_input_when_date && getTodayNowAdd7(doc_6_input_when_date).toDate()) || null, //ช่วงเวลาของเหตุการณ์ วันที่
+                    doc_6_input_when_time: doc_6_input_when_time || null, //ช่วงเวลาของเหตุการณ์ เวลา
+                    doc_6_input_note: doc_6_input_note || null, // หมายเหตุ
 
-                  longdo_dict: longdo_dict || null,
+                    longdo_dict: longdo_dict || null,
 
-                  create_date: getTodayNowAdd7().toDate(),
-                  create_date_num: getTodayNowAdd7().unix(),
-                  create_by_account: {
-                    connect: {
-                      id: Number(userId)
+                    create_date: getTodayNowAdd7().toDate(),
+                    create_date_num: getTodayNowAdd7().unix(),
+                    create_by_account: {
+                      connect: {
+                        id: Number(userId)
+                      }
                     }
                   }
+
+                  const createEventDocumentShipper = await prisma.event_document_emer.create({
+                    data: shipperCreate
+                  })
+
+                  await prisma.event_doc_gas_shipper_match.create({
+                    data: {
+                      event_document_emer_id: createEventDocumentShipper?.id,
+                      event_doc_gas_shipper_id: gas_shipper_create?.id
+                    }
+                  })
                 }
+              }
 
-                const createEventDocumentShipper = await prisma.event_document_emer.create({
-                  data: shipperCreate
-                })
-
-                await prisma.event_doc_gas_shipper_match.create({
-                  data: {
-                    event_document_emer_id: createEventDocumentShipper?.id,
-                    event_doc_gas_shipper_id: gas_shipper_create?.id
+              if (gas_shipper[i].file && gas_shipper[i].file.length > 0) {
+                const fileData = gas_shipper[i].file.map((fileItem: any) => {
+                  return {
+                    url: fileItem,
+                    event_doc_gas_shipper_id: Number(gas_shipper_create?.id),
+                    create_date: getTodayNowAdd7().toDate(),
+                    create_date_num: getTodayNowAdd7().unix(),
+                    create_by: Number(userId)
                   }
+                })
+                await prisma.event_doc_gas_shipper_file.createMany({
+                  data: fileData
                 })
               }
-            }
-
-            if (gas_shipper[i].file && gas_shipper[i].file.length > 0) {
-              const fileData = gas_shipper[i].file.map((fileItem: any) => {
-                return {
-                  url: fileItem,
-                  event_doc_gas_shipper_id: Number(gas_shipper_create?.id),
-                  create_date: getTodayNowAdd7().toDate(),
-                  create_date_num: getTodayNowAdd7().unix(),
-                  create_by: Number(userId)
-                }
-              })
-              await prisma.event_doc_gas_shipper_file.createMany({
-                data: fileData
-              })
-            }
             }
           }
         }
@@ -23349,8 +24227,7 @@ export class EventService {
             },
             event_doc_status: {
               connect: {
-                // id: 2
-                id: 1
+                id: event_doc_status_id || 1
               }
             },
             group: {
@@ -23471,6 +24348,7 @@ export class EventService {
       email_event_for_shipper,
       cc_email,
       event_date,
+      event_doc_status_id,
       gas_shipper,
 
       longdo_dict,
@@ -23553,7 +24431,7 @@ export class EventService {
           doc_6_input_when_date: (doc_6_input_when_date && getTodayNowAdd7(doc_6_input_when_date).toDate()) || null, //ช่วงเวลาของเหตุการณ์ วันที่
           doc_6_input_when_time: doc_6_input_when_time || null, //ช่วงเวลาของเหตุการณ์ เวลา
           doc_6_input_note: doc_6_input_note || null, // หมายเหตุ
-          event_doc_status_id: 2,
+          event_doc_status_id: event_doc_status_id || 2,
 
           event_date: getTodayNowAdd7(event_date).toDate() || null,
           update_date: getTodayNowAdd7().toDate(),
@@ -23709,6 +24587,7 @@ export class EventService {
         const contractCodeCount = await prisma.event_document_emer.count({
           where: {
             event_runnumber_emer_id: getEventDocument?.event_runnumber_emer?.id,
+            event_doc_master_id: 6,
             document_code: {
               not: null
             }
@@ -23717,10 +24596,10 @@ export class EventService {
 
         // contractCodeCount
 
-        const shipperIdList : number[] = (gas_shipper || []).flatMap((gasShipper: any) => gasShipper.shipper).filter(Number)
+        const shipperIdList: number[] = (gas_shipper || []).flatMap((gasShipper: any) => gasShipper.shipper).filter(Number)
         const uniqueShipperIdSet: Set<number> = new Set(shipperIdList)
         const uniqueShipperIdList: number[] = Array.from(uniqueShipperIdSet)
-        
+
         const groupList = await this.prisma.group.findMany({
           where: {
             id: {
@@ -23729,6 +24608,7 @@ export class EventService {
           },
           select: {
             id: true,
+            name: true,
             user_type_id: true
           }
         })
@@ -23790,6 +24670,7 @@ export class EventService {
             }
           })
 
+          let codeCount = 0;
           for (let i = 0; i < gas_shipper.length; i++) {
             const currentGasShipper = gas_shipper[i]
             if (!currentGasShipper) continue
@@ -23824,7 +24705,12 @@ export class EventService {
             const shippers = currentGasShipper.shipper || []
             for (let iShipper = 0; iShipper < shippers.length; iShipper++) {
               const currentShipper = shippers[iShipper]
-              const shipperUserTypeId = groupList.find(group => group.id == currentShipper)?.user_type_id
+              const shipperUserTypeId = groupList.find((group) => group.id == currentShipper)?.user_type_id;
+              const groupName = groupList.find((group) => group.id == currentShipper)?.name;
+              const document_code_num = contractCodeCount + (codeCount + 1);
+              const document_code_doc6 = `${getEventDocumentNew?.event_runnumber_emer?.event_nember?.replaceAll('EMER', 'EMER4')}-${document_code_num.toString().padStart(2, '0')}-${groupName}`;
+              const document_code_arr = (getEventDocumentNew?.event_runnumber_emer?.event_document_emer || [])?.filter((f: any) => f?.event_doc_master_id === 309)?.find((f: any) => f?.group_id === currentShipper);
+              const document_code_ref = document_code_arr ? `${getEventDocumentNew?.event_runnumber_emer?.event_nember?.replaceAll('EMER', 'EMER1')}-${document_code_arr?.document_code?.toString()?.padStart(2, '0') || '……'}-${groupName}` : document_code_doc6;
               const findDocShipper = await prisma.event_document_emer.findFirst({
                 where: {
                   ref_document: getEventDocumentNew?.id,
@@ -23840,7 +24726,7 @@ export class EventService {
                 })
               } else {
                 const shipperCreate = {
-                  document_code: contractCodeCount + (iShipper + 1),
+                  document_code: document_code_num,
                   event_date: getTodayNowAdd7(event_date).toDate(),
                   ref_document: getEventDocumentNew?.id,
                   event_runnumber_emer: {
@@ -23850,7 +24736,7 @@ export class EventService {
                   },
                   event_doc_status: {
                     connect: {
-                      id: 2
+                      id: event_doc_status_id || 2
                     }
                   },
                   group: {
@@ -23869,7 +24755,7 @@ export class EventService {
                     }
                   },
 
-                  doc_6_input_ref_doc_at: getEventDocumentNew?.doc_6_input_ref_doc_at || null, //อ้างอิงเอกสารเลขที่
+                  doc_6_input_ref_doc_at: document_code_ref || null, //อ้างอิงเอกสารเลขที่
                   doc_6_input_when_date: (getEventDocumentNew?.doc_6_input_when_date && getTodayNowAdd7(getEventDocumentNew?.doc_6_input_when_date).toDate()) || null, //ช่วงเวลาของเหตุการณ์ วันที่
                   doc_6_input_when_time: getEventDocumentNew?.doc_6_input_when_time || null, //ช่วงเวลาของเหตุการณ์ เวลา
                   doc_6_input_note: getEventDocumentNew?.doc_6_input_note || null, // หมายเหตุ
@@ -23897,6 +24783,7 @@ export class EventService {
                   }
                 })
               }
+              codeCount = codeCount + 1;
             }
 
             if (currentGasShipper.file && currentGasShipper.file.length > 0) {
@@ -24018,9 +24905,14 @@ export class EventService {
                     }
                   })
                 } else {
-                  const shipperUserTypeId = groupList.find(group => group.id == gas_shipper[i]?.shipper[iShipper])?.user_type_id
+                  const shipperUserTypeId = groupList.find((group) => group.id == gas_shipper[i]?.shipper[iShipper])?.user_type_id
+                  const groupName = groupList.find((group) => group.id == gas_shipper[i]?.shipper[iShipper])?.name
+                  const document_code_num = contractCodeCount + (oleNum + 1)
+                  const document_code_doc6 = `${getEventDocumentNew?.event_runnumber_emer?.event_nember?.replaceAll('EMER', 'EMER4')}-${document_code_num.toString().padStart(2, '0')}-${groupName}`
+                  const document_code_arr = (getEventDocumentNew?.event_runnumber_emer?.event_document_emer || [])?.filter((f: any) => f?.event_doc_master_id === 309)?.find((f: any) => f?.group_id === gas_shipper[i]?.shipper[iShipper]);
+                  const document_code_ref = document_code_arr ? `${getEventDocumentNew?.event_runnumber_emer?.event_nember?.replaceAll('EMER', 'EMER1')}-${document_code_arr?.document_code?.toString()?.padStart(2, '0') || '……'}-${groupName}` : document_code_doc6;
                   const shipperCreate = {
-                    document_code: contractCodeCount + (oleNum + iShipper + 1),
+                    document_code: document_code_num,
                     event_date: getTodayNowAdd7(event_date).toDate(),
                     ref_document: getEventDocumentNew?.id,
                     event_runnumber_emer: {
@@ -24030,7 +24922,7 @@ export class EventService {
                     },
                     event_doc_status: {
                       connect: {
-                        id: 2
+                        id: event_doc_status_id || 2
                       }
                     },
                     group: {
@@ -24049,7 +24941,7 @@ export class EventService {
                       }
                     },
 
-                    doc_6_input_ref_doc_at: getEventDocumentNew?.doc_6_input_ref_doc_at || null, //อ้างอิงเอกสารเลขที่
+                    doc_6_input_ref_doc_at: document_code_ref || null, //อ้างอิงเอกสารเลขที่
                     doc_6_input_when_date: (getEventDocumentNew?.doc_6_input_when_date && getTodayNowAdd7(getEventDocumentNew?.doc_6_input_when_date).toDate()) || null, //ช่วงเวลาของเหตุการณ์ วันที่
                     doc_6_input_when_time: getEventDocumentNew?.doc_6_input_when_time || null, //ช่วงเวลาของเหตุการณ์ เวลา
                     doc_6_input_note: getEventDocumentNew?.doc_6_input_note || null, // หมายเหตุ
@@ -24138,9 +25030,14 @@ export class EventService {
                     }
                   })
                 } else {
-                  const shipperUserTypeId = groupList.find(group => group.id == nshipper[iShipper])?.user_type_id
+                  const shipperUserTypeId = groupList.find((group) => group.id == nshipper[iShipper])?.user_type_id
+                  const groupName = groupList.find((group) => group.id == nshipper[iShipper])?.name
+                  const document_code_num = contractCodeCount + (oleNum + 1)
+                  const document_code_doc6 = `${getEventDocumentNew?.event_runnumber_emer?.event_nember?.replaceAll('EMER', 'EMER4')}-${document_code_num.toString().padStart(2, '0')}-${groupName}`
+                  const document_code_arr = (getEventDocumentNew?.event_runnumber_emer?.event_document_emer || [])?.filter((f: any) => f?.event_doc_master_id === 309)?.find((f: any) => f?.group_id === nshipper[iShipper]);
+                  const document_code_ref = document_code_arr ? `${getEventDocumentNew?.event_runnumber_emer?.event_nember?.replaceAll('EMER', 'EMER1')}-${document_code_arr?.document_code?.toString()?.padStart(2, '0') || '……'}-${groupName}` : document_code_doc6;
                   const shipperCreate = {
-                    document_code: contractCodeCount + (oleNum + iShipper + 1),
+                    document_code: document_code_num,
                     event_date: getTodayNowAdd7(event_date).toDate(),
                     ref_document: getEventDocumentNew?.id,
                     event_runnumber_emer: {
@@ -24150,7 +25047,7 @@ export class EventService {
                     },
                     event_doc_status: {
                       connect: {
-                        id: 2
+                        id: event_doc_status_id || 2
                       }
                     },
                     group: {
@@ -24169,7 +25066,7 @@ export class EventService {
                       }
                     },
 
-                    doc_6_input_ref_doc_at: getEventDocumentNew?.doc_6_input_ref_doc_at || null, //อ้างอิงเอกสารเลขที่
+                    doc_6_input_ref_doc_at: document_code_ref || null, //อ้างอิงเอกสารเลขที่
                     doc_6_input_when_date: (getEventDocumentNew?.doc_6_input_when_date && getTodayNowAdd7(getEventDocumentNew?.doc_6_input_when_date).toDate()) || null, //ช่วงเวลาของเหตุการณ์ วันที่
                     doc_6_input_when_time: getEventDocumentNew?.doc_6_input_when_time || null, //ช่วงเวลาของเหตุการณ์ เวลา
                     doc_6_input_note: getEventDocumentNew?.doc_6_input_note || null, // หมายเหตุ
@@ -24324,7 +25221,9 @@ export class EventService {
       }
     })
 
+    if(event_doc_status_id != 1){
     await this.sendEmailCondition(result?.emailUse, findOnce, payload, 6, userId)
+    }
 
     return findOnce
   }
@@ -24368,7 +25267,7 @@ export class EventService {
     const groupId = group?.id
 
     const result =
-      (userTypeId === 3 || userTypeId === 4)
+      userTypeId === 3 || userTypeId === 4
         ? await this.prisma.event_document_emer.findFirst({
             where: {
               event_runnumber_emer_id: Number(id),
@@ -24545,7 +25444,7 @@ export class EventService {
                     },
                     where: {
                       user_type_id: {
-                        in: [3,4]
+                        in: [3, 4]
                       },
                       event_doc_master_id: 6
                     }
@@ -24918,6 +25817,7 @@ export class EventService {
         group: true,
         group_id: true,
         doc_6_input_when_date: true,
+        document_code: true,
         event_runnumber_emer: {
           include: {
             event_doc_emer_type: true,
@@ -24932,7 +25832,7 @@ export class EventService {
         account_manage: {
           some: {
             user_type_id: {
-              in: [3,4]
+              in: [3, 4]
             },
             account_role: {
               some: {
@@ -24978,6 +25878,10 @@ export class EventService {
       const emailNotificationData = await emailNotificationDAM(this.prisma, 40) // emailNotificationData?.subject subject: emailNotificationData?.subject || "", detail: emailNotificationData?.detail || "",
       const tsoMail = await emailGetpermissionEmailTSO(this.prisma, 106) // menus_id event 105 | (doc 1 2 3) Off-spec Gas 107 | (doc 3.9 4 5 6) Emergency/Difficult Day 106 | (doc 7 8) OFO 1013
 
+      const fileNameEventNumber = docId?.event_runnumber_emer?.event_nember?.replaceAll('EMER', 'EMER4') || 'emergency_difficult_day_document';
+      const fileName = docId?.document_code ? 
+        `${fileNameEventNumber}-${docId?.document_code?.toString()?.padStart(2, '0') || ''}-${docId?.group?.name || ''}.pdf` :
+        `${fileNameEventNumber}.pdf`;
       const originalData = {
         cc: null,
         header: header,
@@ -24996,7 +25900,8 @@ export class EventService {
           </ul>
         </div>
         `,
-        filename: 'emergency_difficult_day_document.pdf',
+        // filename: 'emergency_difficult_day_document.pdf',
+        filename: fileName,
         contentType: 'application/pdf'
       }
       await sendEmailProviderCustomDocs(originalData)
@@ -25005,7 +25910,7 @@ export class EventService {
     return findOnce
   }
 
-  async doc6PDF(id: any, userId: any, res: any, shipperIds?: any, buff?: any) {
+  async doc6PDF(id: any, userId: any, res: any, shipperIds?: any, buff?: any, previewDocument?: any) {
     const logoImage = `data:image/png;base64,${logoPtt}`
     const logoUsed = `data:image/png;base64,${used}`
     const logoNotUsed = `data:image/png;base64,${notUsed}`
@@ -25034,22 +25939,38 @@ export class EventService {
         }
       }
     })
-    const userTypeId = group?.user_type?.id
+    const userTypeId = previewDocument ? 3 : group?.user_type?.id
     const groupId = group?.id
 
     if (userTypeId === 3 || userTypeId === 4) {
-      const findRunnumber = await this.prisma.event_runnumber_emer?.findFirst({
+      const findRunnumber = previewDocument?.event_runnumber_emer ?? (await this.prisma.event_runnumber_emer?.findFirst({
         where: {
           event_document_emer: {
             some: {
               id: Number(id)
             }
           }
+        },
+        include: {
+          event_document_emer: {
+            select: {
+              document_code: true,
+              event_doc_master_id: true,
+              event_doc_status_id: true,
+              user_type_id: true,
+              group: true
+            }
+          }
         }
-      })
-      const rdoc1Find = await this.doc6Find(findRunnumber?.id, userId, null, shipperIds)
+      }))
+      const event_nember = findRunnumber?.event_nember?.replaceAll('EMER', 'EMER4')
+      const rdoc1Find = previewDocument ?? (await this.doc6Find(findRunnumber?.id, userId, null, shipperIds))
       const groupName = group?.name
-      const document_code_doc6 = `${findRunnumber?.event_nember}/${rdoc1Find?.document_code || ''}-${groupName}`
+      const document_code_doc6 = `${event_nember}-${rdoc1Find?.document_code ? `${rdoc1Find?.document_code.toString().padStart(2, '0')}-${groupName}` : 'Auto Gen'}`
+
+      const fEmerDoc1 = findRunnumber?.event_document_emer?.filter((f: any) => f?.event_doc_master_id === 309)
+      const document_code_arr = (fEmerDoc1 || [])?.find((f: any) => f?.group?.id === groupId)
+      const document_code = document_code_arr ? `${findRunnumber?.event_nember?.replaceAll('EMER', 'EMER1')}-${document_code_arr?.document_code?.toString()?.padStart(2, '0') || '……'}-${groupName}` : document_code_doc6
 
       const event_document_action = rdoc1Find?.event_document_emer_action
 
@@ -25058,7 +25979,7 @@ export class EventService {
 
       // const toCompany = toAction?.group?.company_name || ''
       const userType_ = toAction?.group?.user_type_id // (userType_ === 3 ? ' Shipper' : "")
-      const toCompany = (toAction?.group?.name && toAction?.group?.name + (userType_ === 3 ? ' Shipper' : "")) || ''
+      const toCompany = (toAction?.group?.name && toAction?.group?.name + (userType_ === 3 ? ' Shipper' : '')) || ''
       const toDate = dayjs(toAction?.create_date).locale('th')
       const toSignature = (toAction?.event_doc_status_id !== 1 && toAction?.event_doc_status_id !== 2 && toAction?.create_by_account?.signature_base_64) || '' //
 
@@ -25070,7 +25991,6 @@ export class EventService {
 
       const fromDate = dayjs(rdoc1Find?.create_date).locale('th')
 
-      const event_nember = rdoc1Find?.event_runnumber_emer?.event_nember
       const event_doc_status = rdoc1Find?.event_doc_status?.id // 3 accept, 4 reject, 5 Acknowledge
       //   ? {
       //       columns: [
@@ -25109,7 +26029,7 @@ export class EventService {
       // }
       const event_runnumber = dayjs(rdoc1Find?.event_date).locale('th')
 
-      const input_ref_doc_at = rdoc1Find?.doc_6_input_ref_doc_at || '' //อ้างอิงเอกสารเลขที่
+      const input_ref_doc_at = document_code_arr ? document_code : rdoc1Find?.doc_6_input_ref_doc_at || '' //อ้างอิงเอกสารเลขที่
       const input_when_date = (rdoc1Find?.doc_6_input_when_date && `${dayjs(rdoc1Find?.doc_6_input_when_date).locale('th').format('DD')} ${dayjs(rdoc1Find?.doc_6_input_when_date).locale('th').format('MMM')} ${dayjs(rdoc1Find?.doc_6_input_when_date).locale('th').format('BBBB')}`) || '' //ช่วงเวลาของเหตุการณ์ วันที่
       const input_when_time = rdoc1Find?.doc_6_input_when_time || '' //ช่วงเวลาของเหตุการณ์ เวลา
       const input_note = rdoc1Find?.doc_6_input_note || '' //หมายเหตุ
@@ -25252,7 +26172,7 @@ export class EventService {
                     alignment: 'right'
                   },
                   {
-                    text: `วันเดือนปีเอกสาร: ……${event_runnumber.format('DD')}…/……${event_runnumber.format('MMM')}……${event_runnumber.format('BBBB')}…………`,
+                    text: `วันเดือนปีเอกสาร: ……${event_runnumber.format('DD')}…/…${event_runnumber.format('MMM')}…/…${event_runnumber.format('BBBB')}…………`,
                     fontSize: 12,
                     alignment: 'right'
                   }
@@ -25510,104 +26430,27 @@ export class EventService {
               body: [
                 [
                   {
-                    stack: [
-                      // { text: `แจ้งโดย ${fromFullname}` },
-                      // fromSignature
-                      //   ? {
-                      //       columns: [
-                      //         { text: '(', width: 'auto', alignment: 'right' },
-                      //         {
-                      //           image: fromSignature, // base64 หรือ path
-                      //           width: 50,
-                      //           alignment: 'center',
-                      //         },
-                      //         { text: ')', width: 'auto', alignment: 'left' },
-                      //       ],
-                      //       columnGap: 15, // ระยะห่างระหว่างวงเล็บกับภาพ
-                      //       margin: [0, 2, 0, 5], // ปรับระยะรอบภาพ
-                      //     }
-                      //   : { text: `(                                   )` },
-                      fromSignature
-                        ? {
-                            columns: [
-                              {
-                                text: 'แจ้งโดย',
-                                width: 'auto',
-                                alignment: 'right'
-                              },
-                              {
-                                image: fromSignature, // base64 หรือ path
-                                width: 50,
-                                alignment: 'center'
-                              }
-                            ],
-                            columnGap: 15, // ระยะห่างระหว่างวงเล็บกับภาพ
-                            margin: [0, 2, 0, 5] // ปรับระยะรอบภาพ
-                          }
-                        : {
-                            columns: [
-                              {
-                                text: 'แจ้งโดย',
-                                width: 'auto',
-                                alignment: 'right'
-                              },
-                            ],
-                            columnGap: 15, // ระยะห่างระหว่างวงเล็บกับภาพ
-                            margin: [0, 2, 0, 5] // ปรับระยะรอบภาพ
-                          },
-                      {
-                        text: `(${fromFullname})`
-                      },
-                      {
-                        text: `หน่วยงาน ${fromCompany} (ผู้ให้บริการ)`
-                      },
-                      {
-                        text: `เวลา : ${fromDate.format('HH:mm')} น. วันที่/เดือน/ปี: ${fromDate.format('DD')} / ${fromDate.format('MM')} / ${fromDate.format('BB')}`
-                      }
-                    ],
+                    stack: this.pdfSignBlock({
+                      label: 'แจ้งโดย',
+                      signature: fromSignature,
+                      name: fromFullname,
+                      company: fromCompany,
+                      role: 'ผู้ให้บริการ',
+                      timeText: fromDate.format('HH:mm'),
+                      dateText: `${fromDate.format('DD')} / ${fromDate.format('MM')} / ${fromDate.format('BBBB')}`
+                    }),
                     margin: [5, 5, 5, 5]
                   },
                   {
-                    stack: [
-                      // { text: `รับทราบโดย${rdoc1Find?.event_doc_status?.id === 2 ? ' ' : toFullname}` },
-                      // rdoc1Find?.event_doc_status?.id === 5 && toSignature
-                      event_doc_status === 5 && toSignature
-                        ? {
-                            columns: [
-                              {
-                                text: 'รับทราบโดย',
-                                width: 'auto',
-                                alignment: 'right'
-                              },
-                              // { text: 'รับทราบโดย', width: 'auto', alignment: 'right' },
-                              {
-                                image: toSignature, // base64 หรือ path
-                                width: 50,
-                                alignment: 'center'
-                              }
-                              // { text: ')', width: 'auto', alignment: 'left' },
-                            ],
-                            columnGap: 5, // ระยะห่างระหว่างวงเล็บกับภาพ
-                            margin: [0, 2, 0, 5] // ปรับระยะรอบภาพ
-                          }
-                        : {
-                            text: `รับทราบโดย`
-                          },
-                      {
-                        text: event_doc_status === 5 ? `(${toFullname})` : '(…………………………………………………………)'
-                      },
-                      {
-                        text: `หน่วยงาน ${event_doc_status === 2 ? '………………………………………………………………' : toCompany}`
-                      },
-                      {
-                        text: `(ผู้ใช้บริการ/คู่สัญญาของผู้ใช้บริการ/ผู้เกี่ยวข้อง)`,
-                        width: 'auto',
-                        alignment: 'center'
-                      },
-                      {
-                        text: `เวลา : ${event_doc_status === 2 ? ' ' : toDate.format('HH:mm')} น. วันที่/เดือน/ปี: ${event_doc_status === 2 ? ' ' : toDate.format('DD')} / ${event_doc_status === 2 ? ' ' : toDate.format('MM')} / ${event_doc_status === 2 ? ' ' : toDate.format('BB')}`
-                      }
-                    ],
+                    stack: this.pdfSignBlock({
+                      label: 'รับทราบโดย',
+                      signature: event_doc_status === 5 ? toSignature : '',
+                      name: event_doc_status === 5 ? toFullname : '',
+                      company: event_doc_status === 2 ? '' : toCompany,
+                      role: 'ผู้ใช้บริการ/คู่สัญญาของผู้ใช้บริการ/ผู้เกี่ยวข้อง',
+                      timeText: event_doc_status === 2 ? ' ' : toDate.format('HH:mm'),
+                      dateText: event_doc_status === 2 ? ' ' : `${toDate.format('DD')} / ${toDate.format('MM')} / ${toDate.format('BBBB')}`
+                    }),
                     margin: [5, 5, 5, 5]
                   }
                 ]
@@ -25644,10 +26487,14 @@ export class EventService {
           })
         })
       } else {
+        const fileNameEventNumber = event_nember || 'emergency_difficult_day_document';
+        const fileName = rdoc1Find?.document_code ? 
+          `${fileNameEventNumber}-${rdoc1Find?.document_code?.toString()?.padStart(2, '0') || ''}-${groupName}.pdf` :
+          `${fileNameEventNumber}.pdf`;
         const pdfDocGenerator = pdfMake.createPdf(docDefinition)
         pdfDocGenerator.getBuffer((buffer) => {
           res.setHeader('Content-Type', 'application/pdf')
-          res.setHeader('Content-Disposition', `attachment; filename=offspec_${id}.pdf`)
+          res.setHeader('Content-Disposition', `attachment; filename=${fileName}`)
           res.end(buffer)
         })
       }
@@ -25692,11 +26539,27 @@ export class EventService {
                 id: Number(id)
               }
             }
+          },
+          include: {
+            event_document_emer: {
+              select: {
+                document_code: true,
+                event_doc_master_id: true,
+                event_doc_status_id: true,
+                user_type_id: true,
+                group: true
+              }
+            }
           }
         })
+        const event_nember = findRunnumber?.event_nember?.replaceAll('EMER', 'EMER4')
         const rdoc1Find = await this.doc6Find(findRunnumber?.id, userId, null, group_id)
 
-        const document_code_doc6 = `${findRunnumber?.event_nember}/${rdoc1Find?.document_code || ''}-${groups?.name}`
+        const document_code_doc6 = `${event_nember}-${rdoc1Find?.document_code ? `${rdoc1Find?.document_code.toString().padStart(2, '0')}-${groups?.name}` : 'Auto Gen'}`
+
+        const fEmerDoc1 = findRunnumber?.event_document_emer?.filter((f: any) => f?.event_doc_master_id === 309)
+        const document_code_arr = (fEmerDoc1 || [])?.find((f: any) => f?.group?.id === groupId)
+        const document_code = document_code_arr ? `${findRunnumber?.event_nember?.replaceAll('EMER', 'EMER1')}-${document_code_arr?.document_code?.toString()?.padStart(2, '0') || '……'}-${groups?.name}` : document_code_doc6
 
         const event_document_action = rdoc1Find?.event_document_emer_action
 
@@ -25705,7 +26568,7 @@ export class EventService {
 
         // const toCompany = toAction?.group?.company_name || ''
         const userType_ = toAction?.group?.user_type_id // (userType_ === 3 ? ' Shipper' : "")
-        const toCompany = (toAction?.group?.name && toAction?.group?.name + (userType_ === 3 ? ' Shipper' : "")) || ''
+        const toCompany = (toAction?.group?.name && toAction?.group?.name + (userType_ === 3 ? ' Shipper' : '')) || ''
         const toDate = dayjs(toAction?.create_date).locale('th')
         const toSignature = (toAction?.event_doc_status_id !== 1 && toAction?.event_doc_status_id !== 2 && toAction?.create_by_account?.signature_base_64) || '' //
 
@@ -25717,11 +26580,10 @@ export class EventService {
 
         const fromDate = dayjs(rdoc1Find?.create_date).locale('th')
 
-        const event_nember = rdoc1Find?.event_runnumber_emer?.event_nember
         const event_doc_status = rdoc1Find?.event_doc_status?.id // 3 accept, 4 reject, 5 Acknowledge
         const event_runnumber = dayjs(rdoc1Find?.event_date).locale('th')
 
-        const input_ref_doc_at = rdoc1Find?.doc_6_input_ref_doc_at || '' //อ้างอิงเอกสารเลขที่
+        const input_ref_doc_at = document_code_arr ? document_code : rdoc1Find?.doc_6_input_ref_doc_at || '' //อ้างอิงเอกสารเลขที่
         const input_when_date = (rdoc1Find?.doc_6_input_when_date && `${dayjs(rdoc1Find?.doc_6_input_when_date).locale('th').format('DD')} ${dayjs(rdoc1Find?.doc_6_input_when_date).locale('th').format('MMM')} ${dayjs(rdoc1Find?.doc_6_input_when_date).locale('th').format('BBBB')}`) || '' //ช่วงเวลาของเหตุการณ์ วันที่
         const input_when_time = rdoc1Find?.doc_6_input_when_time || '' //ช่วงเวลาของเหตุการณ์ เวลา
         const input_note = rdoc1Find?.doc_6_input_note || '' //หมายเหตุ
@@ -25864,7 +26726,7 @@ export class EventService {
                       alignment: 'right'
                     },
                     {
-                      text: `วันเดือนปีเอกสาร: ……${event_runnumber.format('DD')}…/……${event_runnumber.format('MMM')}……${event_runnumber.format('BBBB')}…………`,
+                      text: `วันเดือนปีเอกสาร: ……${event_runnumber.format('DD')}…/…${event_runnumber.format('MMM')}…/…${event_runnumber.format('BBBB')}…………`,
                       fontSize: 12,
                       alignment: 'right'
                     }
@@ -26122,104 +26984,27 @@ export class EventService {
                 body: [
                   [
                     {
-                      stack: [
-                        // { text: `แจ้งโดย ${fromFullname}` },
-                        // fromSignature
-                        //   ? {
-                        //       columns: [
-                        //         { text: '(', width: 'auto', alignment: 'right' },
-                        //         {
-                        //           image: fromSignature, // base64 หรือ path
-                        //           width: 50,
-                        //           alignment: 'center',
-                        //         },
-                        //         { text: ')', width: 'auto', alignment: 'left' },
-                        //       ],
-                        //       columnGap: 15, // ระยะห่างระหว่างวงเล็บกับภาพ
-                        //       margin: [0, 2, 0, 5], // ปรับระยะรอบภาพ
-                        //     }
-                        //   : { text: `(                                   )` },
-                        fromSignature
-                        ? {
-                            columns: [
-                              {
-                                text: 'แจ้งโดย',
-                                width: 'auto',
-                                alignment: 'right'
-                              },
-                              {
-                                image: fromSignature, // base64 หรือ path
-                                width: 50,
-                                alignment: 'center'
-                              }
-                            ],
-                            columnGap: 15, // ระยะห่างระหว่างวงเล็บกับภาพ
-                            margin: [0, 2, 0, 5] // ปรับระยะรอบภาพ
-                          }
-                        : {
-                            columns: [
-                              {
-                                text: 'แจ้งโดย',
-                                width: 'auto',
-                                alignment: 'right'
-                              },
-                            ],
-                            columnGap: 15, // ระยะห่างระหว่างวงเล็บกับภาพ
-                            margin: [0, 2, 0, 5] // ปรับระยะรอบภาพ
-                          },
-                        {
-                          text: `(${fromFullname})`
-                        },
-                        {
-                          text: `หน่วยงาน ${fromCompany} (ผู้ให้บริการ)`
-                        },
-                        {
-                          text: `เวลา : ${fromDate.format('HH:mm')} น. วันที่/เดือน/ปี: ${fromDate.format('DD')} / ${fromDate.format('MM')} / ${fromDate.format('BB')}`
-                        }
-                      ],
+                      stack: this.pdfSignBlock({
+                        label: 'แจ้งโดย',
+                        signature: fromSignature,
+                        name: fromFullname,
+                        company: fromCompany,
+                        role: 'ผู้ให้บริการ',
+                        timeText: fromDate.format('HH:mm'),
+                        dateText: `${fromDate.format('DD')} / ${fromDate.format('MM')} / ${fromDate.format('BBBB')}`
+                      }),
                       margin: [5, 5, 5, 5]
                     },
                     {
-                      stack: [
-                        // { text: `รับทราบโดย${rdoc1Find?.event_doc_status?.id === 2 ? ' ' : toFullname}` },
-                        // rdoc1Find?.event_doc_status?.id === 5 && toSignature
-                        event_doc_status === 5 && toSignature
-                          ? {
-                              columns: [
-                                {
-                                  text: 'รับทราบโดย',
-                                  width: 'auto',
-                                  alignment: 'right'
-                                },
-                                // { text: 'รับทราบโดย', width: 'auto', alignment: 'right' },
-                                {
-                                  image: toSignature, // base64 หรือ path
-                                  width: 50,
-                                  alignment: 'center'
-                                }
-                                // { text: ')', width: 'auto', alignment: 'left' },
-                              ],
-                              columnGap: 5, // ระยะห่างระหว่างวงเล็บกับภาพ
-                              margin: [0, 2, 0, 5] // ปรับระยะรอบภาพ
-                            }
-                          : {
-                              text: `รับทราบโดย`
-                            },
-                        {
-                          text: event_doc_status === 5 ? `(${toFullname})` : '(…………………………………………………………)'
-                        },
-                        {
-                          text: `หน่วยงาน ${event_doc_status === 2 ? '………………………………………………………………' : toCompany}`
-                        },
-                        {
-                          text: `(ผู้ใช้บริการ/คู่สัญญาของผู้ใช้บริการ/ผู้เกี่ยวข้อง)`,
-                          width: 'auto',
-                          alignment: 'center'
-                        },
-                        {
-                          text: `เวลา : ${event_doc_status === 2 ? ' ' : toDate.format('HH:mm')} น. วันที่/เดือน/ปี: ${event_doc_status === 2 ? ' ' : toDate.format('DD')} / ${event_doc_status === 2 ? ' ' : toDate.format('MM')} / ${event_doc_status === 2 ? ' ' : toDate.format('BB')}`
-                        }
-                      ],
+                      stack: this.pdfSignBlock({
+                        label: 'รับทราบโดย',
+                        signature: event_doc_status === 5 ? toSignature : '',
+                        name: event_doc_status === 5 ? toFullname : '',
+                        company: event_doc_status === 2 ? '' : toCompany,
+                        role: 'ผู้ใช้บริการ/คู่สัญญาของผู้ใช้บริการ/ผู้เกี่ยวข้อง',
+                        timeText: event_doc_status === 2 ? ' ' : toDate.format('HH:mm'),
+                        dateText: event_doc_status === 2 ? ' ' : `${toDate.format('DD')} / ${toDate.format('MM')} / ${toDate.format('BBBB')}`
+                      }),
                       margin: [5, 5, 5, 5]
                     }
                   ]
@@ -26249,9 +27034,14 @@ export class EventService {
         }
 
         const buffer = await this.getPdfBuffer(docDefinition) // แปลงเป็น Buffer แบบ Node.js
+        const fileNameEventNumber = event_nember || 'emergency_difficult_day_document';
+        const fileName = rdoc1Find?.document_code ? 
+          `${fileNameEventNumber}-${rdoc1Find?.document_code?.toString()?.padStart(2, '0') || ''}-${groups?.name}.pdf` :
+          `${fileNameEventNumber}.pdf`;
 
         archive.append(buffer, {
-          name: `offspec_${group_name}.pdf`
+          // name: `offspec_${group_name}.pdf`
+          name: fileName,
         })
       }
       if (buff) {
@@ -26652,6 +27442,13 @@ export class EventService {
                   group_id: groupId
                 }
               }
+            },
+            {
+              event_document_ofo: {
+                some: {
+                  event_doc_status_id: {not: 1}
+                }
+              }
             }
           ]
         }),
@@ -26852,11 +27649,11 @@ export class EventService {
     })
 
     const frData = newData
-      // (userTypeId === 3 || userTypeId === 4)
-      //   ? newData?.filter((f: any) => {
-      //       return f?.document7 !== null
-      //     })
-      //   : newData
+    // (userTypeId === 3 || userTypeId === 4)
+    //   ? newData?.filter((f: any) => {
+    //       return f?.document7 !== null
+    //     })
+    //   : newData
 
     const calcLength = Math.abs(frData.length - newData.length)
 
@@ -26871,6 +27668,13 @@ export class EventService {
               event_document_ofo: {
                 some: {
                   group_id: groupId
+                }
+              }
+            },
+            {
+              event_document_ofo: {
+                some: {
+                  event_doc_status_id: {not: 1}
                 }
               }
             }
@@ -26913,8 +27717,10 @@ export class EventService {
 
       document7 = document4CkGen
         ? []
-        : event_document_ofo?.filter(
-            (f: any) => f?.event_doc_master_id === 7 && f?.group_id === groupId // เป็น obj 1
+        : this.keepLatestVersion(
+            event_document_ofo?.filter(
+              (f: any) => f?.event_doc_master_id === 7 && f?.group_id === groupId // เป็น obj 1
+            )
           )
 
       document8 = event_document_ofo?.find(
@@ -26923,9 +27729,11 @@ export class EventService {
     } else {
       // tso | อื่นๆ
 
-      document7 = event_document_ofo?.filter(
-        // (f: any) => f?.event_doc_master_id === 7 && f?.ref_document !== null, // เป็น [] shipper only สำหรับนับ
-        (f: any) => f?.event_doc_master_id === 7 // เป็น [] shipper only สำหรับนับ
+      document7 = this.keepLatestVersion(
+        event_document_ofo?.filter(
+          // (f: any) => f?.event_doc_master_id === 7 && f?.ref_document !== null, // เป็น [] shipper only สำหรับนับ
+          (f: any) => f?.event_doc_master_id === 7 // เป็น [] shipper only สำหรับนับ
+        )
       )
       const document7TSOID_ =
         event_document_ofo?.filter(
@@ -27017,11 +27825,16 @@ export class EventService {
     // const doc_4_input_order_value = `${meterPointName} ${energyAdjust} MMBTU หรือ ${volumeAdjust} MMSCF (Moment rate ที่มีการปรับ ${doc_4_input_order_ir_text}เท่ากับ ${volumeAdjustRate_mmscfd} MMSCFD หรือ ${volumeAdjustRate_mmscfh} MMSCFH) วันที่/เวลาสั่งการ : วันที่ ${gas_day} เวลา ${hourText} น.`; //ปริมาณ
     let valuePattern = '{Point} {Energy} หรือ {Volume} (Moment rate ที่มีการปรับ{Increase / Decrease Flow}เท่ากับ {Adj. Rate MMSCFD} หรือ {Adj. Rate MMSCFH}) วันที่/เวลาสั่งการ : วันที่ {Date} เวลา{Hour} น.'
     let longdo_dict = null
-    let doc_39_input_note = "กรณีพื้นที่เกิดเหตุเป็นพื้นที่ให้บริการตาม TSO Code จะอ้างอิงการสั่งการจาก TSO Code ข้อที่ 8.10.1 เรื่องขั้นตอนการปฏิบัติงานในกรณีเหตุการณ์ไม่สมดุลอย่างรุนแรง (Difficult Day) และ 8.10.2 ขั้นตอนการดำเนินการในกรณีภาวะฉุกเฉิน"
-    let doc_39_input_expected_day_time = null
-    let doc_39_template_history_id = null
+    let doc_7_input_ref_1_id = null // อ้างอิง อันแรก ติ้กใส่ 1 ไม่ติ๊ก null
+    let doc_7_input_ref_2_id = null // อ้างอิง อันแรก ติ้กใส่ 2 ไม่ติ๊ก null
+    let doc_7_input_ref_1_text = ''
+    let doc_7_input_ref_2_text = ''
+    let doc_7_input_note = null
+    let doc_7_input_time_event_start_date = null
+    let doc_7_input_time_event_start_time = null
+    let doc_7_template_history_id = null
 
-    if(template_id){
+    if (template_id) {
       const eventTemplate = await this.prisma.event_template.findFirst({
         where: {del_flag: false, id: Number(template_id)},
         include: {
@@ -27031,29 +27844,49 @@ export class EventService {
             orderBy: {
               id: 'desc'
             }
-          },
+          }
         },
         orderBy: {id: 'desc'}
       })
-      if(eventTemplate){
-        if(eventTemplate.event_template_history && eventTemplate.event_template_history.length > 0){
-          doc_39_template_history_id = eventTemplate.event_template_history[0].id
+      if (eventTemplate) {
+        if (eventTemplate.event_template_history && eventTemplate.event_template_history.length > 0) {
+          doc_7_template_history_id = eventTemplate.event_template_history[0].id
         }
-        if(eventTemplate.template_data){
-          if(eventTemplate.template_data['doc_41_value_template_string']){
-            valuePattern = eventTemplate.template_data['doc_41_value_template_string']
+        if (eventTemplate.template_data) {
+          if (eventTemplate.template_data['doc_7_value_template_string']) {
+            valuePattern = eventTemplate.template_data['doc_7_value_template_string']
           }
-  
-          if(eventTemplate.template_data['longdo_dict']){
+
+          if (eventTemplate.template_data['longdo_dict']) {
             longdo_dict = eventTemplate.template_data['longdo_dict']
           }
-  
-          if(eventTemplate.template_data['doc_39_input_expected_day_time']){
-            doc_39_input_expected_day_time = eventTemplate.template_data['doc_39_input_expected_day_time']
+
+          if (eventTemplate.template_data['doc_7_input_ref_1_text']) {
+            doc_7_input_ref_1_text = eventTemplate.template_data['doc_7_input_ref_1_text']
           }
-  
-          if(eventTemplate.template_data['doc_39_input_note']){
-            doc_39_input_note = eventTemplate.template_data['doc_39_input_note']
+
+          if (eventTemplate.template_data['doc_7_input_ref_2_text']) {
+            doc_7_input_ref_2_text = eventTemplate.template_data['doc_7_input_ref_2_text']
+          }
+
+          if (eventTemplate.template_data['doc_7_input_ref_1_id']) {
+            doc_7_input_ref_1_id = eventTemplate.template_data['doc_7_input_ref_1_id']
+          }
+
+          if (eventTemplate.template_data['doc_7_input_ref_2_id']) {
+            doc_7_input_ref_2_id = eventTemplate.template_data['doc_7_input_ref_2_id']
+          }
+
+          if (eventTemplate.template_data['doc_7_input_time_event_start_date']) {
+            doc_7_input_time_event_start_date = eventTemplate.template_data['doc_7_input_time_event_start_date']
+          }
+
+          if (eventTemplate.template_data['doc_7_input_time_event_start_time']) {
+            doc_7_input_time_event_start_time = eventTemplate.template_data['doc_7_input_time_event_start_time']
+          }
+
+          if (eventTemplate.template_data['doc_7_input_note']) {
+            doc_7_input_note = eventTemplate.template_data['doc_7_input_note']
           }
         }
       }
@@ -27095,27 +27928,26 @@ export class EventService {
 
     // 1013 OFO
     const otherData = await this.prisma.group.findMany({
-      where:{
+      where: {
         user_type_id: 4,
         account_manage: {
-            some: {
-              account_role: {
-                some: {
-                  role: {
-                    menus_config:
-                      {
-                        some: {
-                          menus_id: 1013,
-                          f_view: 1
-                        }
-                      }
+          some: {
+            account_role: {
+              some: {
+                role: {
+                  menus_config: {
+                    some: {
+                      menus_id: 1013,
+                      f_view: 1
+                    }
                   }
                 }
               }
             }
           }
+        }
       },
-      select:{
+      select: {
         id: true
       }
     })
@@ -27134,22 +27966,26 @@ export class EventService {
     const groupedGasShipperByPoint = new Map<number, any[]>()
 
     const doc7Data_ = {
-      generate: false, // fix create true gen , false default
+      // generate: false, // fix create true gen , false default
+      generate: true,
       id_documents: null, // fix create ตอนสร้าง null | ถ้าใส่ id_runnumber ใส่มาด้วย | ตอน edit version ส่งมาด้วย | (ถ้าตอน status generate ส่ง id มาด้วย )
       id_runnumber: null, // fix create ใส่มาตอน edit version
 
-      longdo_dict: null, //สำเนา
+      longdo_dict: longdo_dict, //สำเนา
       event_date: getTodayNowAdd7().format('YYYY-MM-DD'), // วันที่ออกเอกสาร
 
       doc_7_input_date_time_of_the_incident: `วันที่ ${dayjs(gas_day).locale('th').format('DD MMM BBBB')} เวลา ${hourText}`, //วัน/เวลาที่เกิดเหตุ
       doc_7_input_detail_incident: doc_7_input_detail_incident, // **** รายละเอียดของเหตุการณ์ และผลกระทบต่อระบบส่งก๊าซ
-      doc_7_input_time_event_start_date: null, //วันที่เริ่มดำเนินการ เริ่ม วัน
-      doc_7_input_time_event_start_time: null, //วันที่เริ่มดำเนินการ เริ่ม เวลา
+      doc_7_input_time_event_start_date: doc_7_input_time_event_start_date, //วันที่เริ่มดำเนินการ เริ่ม วัน
+      doc_7_input_time_event_start_time: doc_7_input_time_event_start_time, //วันที่เริ่มดำเนินการ เริ่ม เวลา
       doc_7_input_time_event_end_date: null, //วันที่เริ่มดำเนินการ ถึง วัน
       doc_7_input_time_event_end_time: null, //วันที่เริ่มดำเนินการ ถึง เวลา
-      doc_7_input_note: null, //หมายเหตุ
-      doc_7_input_ref_1_id: null, // อ้างอิง อันแรก ติ้กใส่ 1 ไม่ติ๊ก null
-      doc_7_input_ref_2_id: null, // อ้างอิง อันแรก ติ้กใส่ 2 ไม่ติ๊ก null
+      doc_7_input_note: doc_7_input_note, //หมายเหตุ
+      doc_7_input_ref_1_id: doc_7_input_ref_1_id, // อ้างอิง อันแรก ติ้กใส่ 1 ไม่ติ๊ก null
+      doc_7_input_ref_2_id: doc_7_input_ref_2_id, // อ้างอิง อันแรก ติ้กใส่ 2 ไม่ติ๊ก null
+      doc_7_input_ref_1_text: doc_7_input_ref_1_text,
+      doc_7_input_ref_2_text: doc_7_input_ref_2_text,
+      doc_7_template_history_id: doc_7_template_history_id,
 
       event_doc_ofo_type_id: flowType,
       event_doc_ofo_gas_tranmiss_id: event_doc_ofo_gas_tranmiss_id,
@@ -27180,33 +28016,43 @@ export class EventService {
           nomId = nomData?.id
         }
 
+        const nomValueMmscfh = valuePattern
+          .replaceAll('{Point}', meterPoint)
+          .replaceAll('{Energy}', `${e?.energyAdjust || e?.energyAdjust == 0 ? dcimal3(e?.energyAdjust) : '{Energy Adjustment}'} MMBTU`)
+          .replaceAll('{Volume}', `${e?.volumeAdjust || e?.volumeAdjust == 0 ? dcimal6(e?.volumeAdjust) : '{Volume Adjustment}'} MMSCF`)
+          .replaceAll('{Increase / Decrease Flow}', doc_7_input_order_ir_id === 1 ? 'เพิ่ม' : 'ลด')
+          .replaceAll('{Adj. Rate MMSCFD}', `${e?.volumeAdjustRate_mmscfd || e?.volumeAdjustRate_mmscfd == 0 ? dcimal6(e?.volumeAdjustRate_mmscfd) : '{Volume Adjustment Rate}'} MMSCFD`)
+          .replaceAll('{Adj. Rate MMSCFH}', `${e?.volumeAdjustRate_mmscfh || e?.volumeAdjustRate_mmscfh == 0 ? e?.volumeAdjustRate_mmscfh : '{Volume Adjustment Rate}'} MMSCFH`)
+          .replaceAll('{Date}', dayjs(gas_day, 'YYYY-MM-DD').format('DD/MM/YYYY'))
+          .replaceAll('{Hour}', e?.gas_hour)
+
         const eachGasShipperData = {
           id: null, // ต้องใส่ ตอนเพิ่มครั้งแรกยังไม่มีจะเป็น null
           ir: doc_7_input_order_ir_id, // 1 เพิ่ม, 2 ลด
           io: 3, // 3 จุดส่งเข้า, 4 จุดส่งออก
           area: areaId, // area
           nom_point: nomId, // (BPK1 มี shipper 62, 67) ปริมาณก๊าซ (id nom point)
-          nom_value_mmscfh: `${meterPoint} ${(e?.energyAdjust || e?.energyAdjust == 0) ? dcimal3(e?.energyAdjust) : '{Energy Adjustment}'} MMBTU หรือ ${(e?.volumeAdjust || e?.volumeAdjust == 0) ? dcimal6(e?.volumeAdjust) : '{Volume Adjustment}'} MMSCF (Moment rate ที่มีการปรับ${doc_7_input_order_ir_id === 1 ? 'เพิ่ม' : 'ลด'}เท่ากับ ${(e?.volumeAdjustRate_mmscfd !== null && e?.volumeAdjustRate_mmscfd) ? dcimal6(e?.volumeAdjustRate_mmscfd) : '{Volume Adjustment Rate MMSCFD}'} MMSCFD หรือ ${(e?.volumeAdjustRate_mmscfh !== null && e?.volumeAdjustRate_mmscfh) ? dcimal6(e?.volumeAdjustRate_mmscfh) : '{Volume Adjustment Rate MMSCFH}'} MMSCFH) วันที่/เวลาสั่งการ : วันที่ ${dayjs(gas_day, 'YYYY-MM-DD').format('DD/MM/YYYY')} เวลา ${e?.gas_hour} น.`,
+          // nom_value_mmscfh: `${meterPoint} ${(e?.energyAdjust || e?.energyAdjust == 0) ? dcimal3(e?.energyAdjust) : '{Energy Adjustment}'} MMBTU หรือ ${(e?.volumeAdjust || e?.volumeAdjust == 0) ? dcimal6(e?.volumeAdjust) : '{Volume Adjustment}'} MMSCF (Moment rate ที่มีการปรับ${doc_7_input_order_ir_id === 1 ? 'เพิ่ม' : 'ลด'}เท่ากับ ${(e?.volumeAdjustRate_mmscfd !== null && e?.volumeAdjustRate_mmscfd) ? dcimal6(e?.volumeAdjustRate_mmscfd) : '{Volume Adjustment Rate MMSCFD}'} MMSCFD หรือ ${(e?.volumeAdjustRate_mmscfh !== null && e?.volumeAdjustRate_mmscfh) ? dcimal6(e?.volumeAdjustRate_mmscfh) : '{Volume Adjustment Rate MMSCFH}'} MMSCFH) วันที่/เวลาสั่งการ : วันที่ ${dayjs(gas_day, 'YYYY-MM-DD').format('DD/MM/YYYY')} เวลา ${e?.gas_hour} น.`,
+          nom_value_mmscfh: nomValueMmscfh,
           gas_command: 'ดำเนินการตรวจสอบจุดที่ 1', // สั่งการ
           gas_more: 'เร่งดำเนินการตามจุด', // ข้อมูลเพิ่มเติม
           shipper: [e?.id], // ต้องมี shipper
           file: [], // ไม่มีส่ง []
           tempValue: {
-              meterPoint: meterPoint || null,
-              energyAdjust: e?.energyAdjust || null,
-              volumeAdjust: e?.volumeAdjust || null,
-              volumeAdjustRate_mmscfd: e?.volumeAdjustRate_mmscfd || null,
-              volumeAdjustRate_mmscfh: e?.volumeAdjustRate_mmscfh || null,
-              gas_day: gas_day || null,
-              gas_hour: e?.gas_hour || null,
-            },
+            meterPoint: meterPoint || null,
+            energyAdjust: e?.energyAdjust || null,
+            volumeAdjust: e?.volumeAdjust || null,
+            volumeAdjustRate_mmscfd: e?.volumeAdjustRate_mmscfd || null,
+            volumeAdjustRate_mmscfh: e?.volumeAdjustRate_mmscfh || null,
+            gas_day: gas_day || null,
+            gas_hour: e?.gas_hour || null
+          }
         }
 
         const existingGroupedGasShipper = groupedGasShipperByPoint.get(nomId || 0)
-        if(existingGroupedGasShipper){
+        if (existingGroupedGasShipper) {
           existingGroupedGasShipper.push(eachGasShipperData)
-        }
-        else{
+        } else {
           groupedGasShipperByPoint.set(nomId || 0, [eachGasShipperData])
         }
 
@@ -27216,11 +28062,8 @@ export class EventService {
       cc_email: []
     }
 
-    const calcSum_ = (data:any, key_:any) => {
-      const sumWithInitial : number = data.reduce(
-        (accumulator, currentValue) => accumulator + (currentValue?.tempValue?.[key_] || 0),
-        0,
-      );
+    const calcSum_ = (data: any, key_: any) => {
+      const sumWithInitial: number = data.reduce((accumulator, currentValue) => accumulator + (currentValue?.tempValue?.[key_] || 0), 0)
       return sumWithInitial
     }
 
@@ -27230,67 +28073,76 @@ export class EventService {
       let sumVolumeAdjustString = '{Volume Adjustment}'
       let sumVolumeAdjustRateMmscfdString = '{Volume Adjustment Rate MMSCFD}'
       let sumVolumeAdjustRateMmscfhString = '{Volume Adjustment Rate MMSCFH}'
-      const sumEnergyAdjust = calcSum_(value, "energyAdjust")
-      const sumVolumeAdjust = calcSum_(value, "volumeAdjust")
-      const sumVolumeAdjustRateMmscfd = calcSum_(value, "volumeAdjustRate_mmscfd")
-      const sumVolumeAdjustRateMmscfh = calcSum_(value, "volumeAdjustRate_mmscfh")
-  
-      if(sumEnergyAdjust){
+      const sumEnergyAdjust = calcSum_(value, 'energyAdjust')
+      const sumVolumeAdjust = calcSum_(value, 'volumeAdjust')
+      const sumVolumeAdjustRateMmscfd = calcSum_(value, 'volumeAdjustRate_mmscfd')
+      const sumVolumeAdjustRateMmscfh = calcSum_(value, 'volumeAdjustRate_mmscfh')
+
+      if (sumEnergyAdjust) {
         sumEnergyAdjustString = dcimal3(sumEnergyAdjust)
       }
-      if(sumVolumeAdjust){
+      if (sumVolumeAdjust) {
         sumVolumeAdjustString = dcimal6(sumVolumeAdjust)
       }
-      if(sumVolumeAdjustRateMmscfd){
+      if (sumVolumeAdjustRateMmscfd) {
         sumVolumeAdjustRateMmscfdString = dcimal6(sumVolumeAdjustRateMmscfd)
       }
-      if(sumVolumeAdjustRateMmscfh){
+      if (sumVolumeAdjustRateMmscfh) {
         sumVolumeAdjustRateMmscfhString = dcimal6(sumVolumeAdjustRateMmscfh)
       }
 
-      const meterPointList = value.reduce((acc:string[], curr:any) => {
-        if(curr.tempValue?.meterPoint && !acc.includes(curr.tempValue?.meterPoint)){
+      const meterPointList = value.reduce((acc: string[], curr: any) => {
+        if (curr.tempValue?.meterPoint && !acc.includes(curr.tempValue?.meterPoint)) {
           acc.push(curr.tempValue?.meterPoint)
         }
         return acc
       }, [])
       const meterPointListString = meterPointList.length > 0 ? meterPointList.join(', ') : '-'
 
-      if(value.length > 0){
+      if (value.length > 0) {
+        const nomValueMmscfh = valuePattern
+          .replaceAll('{Point}', meterPointListString)
+          .replaceAll('{Energy}', `${sumEnergyAdjustString} MMBTU`)
+          .replaceAll('{Volume}', `${sumVolumeAdjustString} MMSCF`)
+          .replaceAll('{Increase / Decrease Flow}', doc_7_input_order_ir_id === 1 ? 'เพิ่ม' : 'ลด')
+          .replaceAll('{Adj. Rate MMSCFD}', `${sumVolumeAdjustRateMmscfdString} MMSCFD`)
+          .replaceAll('{Adj. Rate MMSCFH}', `${sumVolumeAdjustRateMmscfhString} MMSCFH`)
+          .replaceAll('{Date}', dayjs(gas_day, 'YYYY-MM-DD').format('DD/MM/YYYY'))
+          .replaceAll('{Hour}', value[0].tempValue?.gas_hour)
+
         gasOtherList.push({
           id: null, // ต้องใส่ ตอนเพิ่มครั้งแรกยังไม่มีจะเป็น null
           ir: doc_7_input_order_ir_id, // 1 เพิ่ม, 2 ลด
           io: 3, // 3 จุดส่งเข้า, 4 จุดส่งออก
           area: value[0].area, // area
           nom_point: key, // (BPK1 มี shipper 62, 67) ปริมาณก๊าซ (id nom point)
-          nom_value_mmscfh: `${meterPointListString} ${sumEnergyAdjustString} MMBTU หรือ ${sumVolumeAdjustString} MMSCF (Moment rate ที่มีการปรับ${doc_7_input_order_ir_id === 1 ? 'เพิ่ม' : 'ลด'}เท่ากับ ${sumVolumeAdjustRateMmscfdString} MMSCFD หรือ ${sumVolumeAdjustRateMmscfhString} MMSCFH) วันที่/เวลาสั่งการ : วันที่ ${dayjs(gas_day, 'YYYY-MM-DD').format('DD/MM/YYYY')} เวลา ${value[0].tempValue?.gas_hour} น.`,
+          // nom_value_mmscfh: `${meterPointListString} ${sumEnergyAdjustString} MMBTU หรือ ${sumVolumeAdjustString} MMSCF (Moment rate ที่มีการปรับ${doc_7_input_order_ir_id === 1 ? 'เพิ่ม' : 'ลด'}เท่ากับ ${sumVolumeAdjustRateMmscfdString} MMSCFD หรือ ${sumVolumeAdjustRateMmscfhString} MMSCFH) วันที่/เวลาสั่งการ : วันที่ ${dayjs(gas_day, 'YYYY-MM-DD').format('DD/MM/YYYY')} เวลา ${value[0].tempValue?.gas_hour} น.`,
+          nom_value_mmscfh: nomValueMmscfh,
           gas_command: 'ดำเนินการตรวจสอบจุดที่ 1', // สั่งการ
           gas_more: 'เร่งดำเนินการตามจุด', // ข้อมูลเพิ่มเติม
-          shipper: otherData?.map((o:any) => o?.id) || [], // other
-          file: [], // ไม่มีส่ง []
+          shipper: otherData?.map((o: any) => o?.id) || [], // other
+          file: [] // ไม่มีส่ง []
         })
       }
     })
 
-
     let doc7Data = {
       ...doc7Data_,
-      gas_shipper: (doc7Data_?.gas_shipper?.length > 0 && otherData?.length > 0) ? [
-        ...doc7Data_?.gas_shipper,
-        ...gasOtherList,
-      ]?.map((e:any) => {
-        delete e?.tempValue
-        return e
-      }) : (doc7Data_?.gas_shipper || [])?.map((e:any) => {
-        delete e?.tempValue
-        return e
-      })
+      gas_shipper:
+        doc7Data_?.gas_shipper?.length > 0 && otherData?.length > 0
+          ? [...doc7Data_?.gas_shipper, ...gasOtherList]?.map((e: any) => {
+              delete e?.tempValue
+              return e
+            })
+          : (doc7Data_?.gas_shipper || [])?.map((e: any) => {
+              delete e?.tempValue
+              return e
+            })
     }
 
-
-
     // return
-    if(event_id){// ใช้ตอน update event จากการ generate
+    if (event_id) {
+      // ใช้ตอน update event จากการ generate
       const existingEventRunnumber = await this.prisma.event_runnumber_ofo.findFirst({
         where: {
           id: Number(event_id)
@@ -27323,22 +28175,37 @@ export class EventService {
           }
         }
       })
-      if(existingEventRunnumber?.event_document_ofo?.length > 0){
+      if (existingEventRunnumber?.event_document_ofo?.length > 0) {
         doc7Data.id_documents = existingEventRunnumber?.event_document_ofo?.[0]?.id
         const lastestSeq = existingEventRunnumber?.event_document_ofo?.[0]?.seq
         const oldGasShipper = []
 
-        existingEventRunnumber?.event_document_ofo.filter(event_document_ofo => {
-          return event_document_ofo.seq == lastestSeq
-        })
-        .map(event_document_ofo => {
-          event_document_ofo.event_doc_gas_shipper_ofo.map(event_doc_gas_shipper_ofo => {
-            if(event_doc_gas_shipper_ofo.event_doc_gas_shipper_ofo_match?.length > 0){
-              event_doc_gas_shipper_ofo.event_doc_gas_shipper_ofo_match
-              .filter(event_doc_gas_shipper_ofo_match => {
-                return event_doc_gas_shipper_ofo_match.event_document_ofo?.group_id
-              })
-              .map(event_doc_gas_shipper_ofo_match => {
+        existingEventRunnumber?.event_document_ofo
+          .filter((event_document_ofo) => {
+            return event_document_ofo.seq == lastestSeq
+          })
+          .map((event_document_ofo) => {
+            event_document_ofo.event_doc_gas_shipper_ofo.map((event_doc_gas_shipper_ofo) => {
+              if (event_doc_gas_shipper_ofo.event_doc_gas_shipper_ofo_match?.length > 0) {
+                event_doc_gas_shipper_ofo.event_doc_gas_shipper_ofo_match
+                  .filter((event_doc_gas_shipper_ofo_match) => {
+                    return event_doc_gas_shipper_ofo_match.event_document_ofo?.group_id
+                  })
+                  .map((event_doc_gas_shipper_ofo_match) => {
+                    oldGasShipper.push({
+                      id: null, // ต้องใส่ ตอนเพิ่มครั้งแรกยังไม่มีจะเป็น null
+                      ir: event_doc_gas_shipper_ofo.ir, // 1 เพิ่ม, 2 ลด
+                      io: event_doc_gas_shipper_ofo.io, // 3 จุดส่งเข้า, 4 จุดส่งออก
+                      area: event_doc_gas_shipper_ofo.area_id, // area
+                      nom_point: event_doc_gas_shipper_ofo.nom_point, //(id nom point)
+                      nom_value_mmscfh: event_doc_gas_shipper_ofo.nom_value_mmscfh,
+                      gas_command: event_doc_gas_shipper_ofo.gas_command, // สั่งการ
+                      gas_more: event_doc_gas_shipper_ofo.gas_more, // ข้อมูลเพิ่มเติม
+                      shipper: [event_doc_gas_shipper_ofo_match.event_document_ofo?.group_id], // ต้องมี shipper
+                      file: event_document_ofo.event_document_ofo_file?.map((event_document_ofo_file) => event_document_ofo_file.url) || []
+                    })
+                  })
+              } else {
                 oldGasShipper.push({
                   id: null, // ต้องใส่ ตอนเพิ่มครั้งแรกยังไม่มีจะเป็น null
                   ir: event_doc_gas_shipper_ofo.ir, // 1 เพิ่ม, 2 ลด
@@ -27348,42 +28215,29 @@ export class EventService {
                   nom_value_mmscfh: event_doc_gas_shipper_ofo.nom_value_mmscfh,
                   gas_command: event_doc_gas_shipper_ofo.gas_command, // สั่งการ
                   gas_more: event_doc_gas_shipper_ofo.gas_more, // ข้อมูลเพิ่มเติม
-                  shipper: [event_doc_gas_shipper_ofo_match.event_document_ofo?.group_id], // ต้องมี shipper
-                  file: event_document_ofo.event_document_ofo_file?.map(event_document_ofo_file => event_document_ofo_file.url) || []
+                  shipper: [], // ต้องมี shipper
+                  file: event_document_ofo.event_document_ofo_file?.map((event_document_ofo_file) => event_document_ofo_file.url) || []
                 })
-              })
-            }
-            else{
-              oldGasShipper.push({
-                id: null, // ต้องใส่ ตอนเพิ่มครั้งแรกยังไม่มีจะเป็น null
-                ir: event_doc_gas_shipper_ofo.ir, // 1 เพิ่ม, 2 ลด
-                io: event_doc_gas_shipper_ofo.io, // 3 จุดส่งเข้า, 4 จุดส่งออก
-                area: event_doc_gas_shipper_ofo.area_id, // area
-                nom_point: event_doc_gas_shipper_ofo.nom_point, //(id nom point)
-                nom_value_mmscfh: event_doc_gas_shipper_ofo.nom_value_mmscfh,
-                gas_command: event_doc_gas_shipper_ofo.gas_command, // สั่งการ
-                gas_more: event_doc_gas_shipper_ofo.gas_more, // ข้อมูลเพิ่มเติม
-                shipper: [], // ต้องมี shipper
-                file: event_document_ofo.event_document_ofo_file?.map(event_document_ofo_file => event_document_ofo_file.url) || []
-              })
-            }
+              }
+            })
           })
-        })
-        
+
         const newGasShipper = doc7Data.gas_shipper.filter((gasShipper: any) => {
-          return !existingEventRunnumber?.event_document_ofo?.some(event_document_ofo => {
-            const isDuplicate = event_document_ofo?.event_doc_gas_shipper_ofo_match?.some(event_doc_gas_shipper_ofo_match => {
-              return event_doc_gas_shipper_ofo_match.event_doc_gas_shipper_ofo.ir === gasShipper.ir &&
-              event_doc_gas_shipper_ofo_match.event_doc_gas_shipper_ofo.io === gasShipper.io &&
-              event_doc_gas_shipper_ofo_match.event_doc_gas_shipper_ofo.area_id === gasShipper.area &&
-              event_doc_gas_shipper_ofo_match.event_doc_gas_shipper_ofo.nom_point === gasShipper.nom_point &&
-              event_doc_gas_shipper_ofo_match.event_doc_gas_shipper_ofo.nom_value_mmscfh?.trim()?.toLowerCase() === gasShipper.nom_value_mmscfh?.trim()?.toLowerCase()
+          return !existingEventRunnumber?.event_document_ofo?.some((event_document_ofo) => {
+            const isDuplicate = event_document_ofo?.event_doc_gas_shipper_ofo_match?.some((event_doc_gas_shipper_ofo_match) => {
+              return (
+                event_doc_gas_shipper_ofo_match.event_doc_gas_shipper_ofo.ir === gasShipper.ir &&
+                event_doc_gas_shipper_ofo_match.event_doc_gas_shipper_ofo.io === gasShipper.io &&
+                event_doc_gas_shipper_ofo_match.event_doc_gas_shipper_ofo.area_id === gasShipper.area &&
+                event_doc_gas_shipper_ofo_match.event_doc_gas_shipper_ofo.nom_point === gasShipper.nom_point &&
+                event_doc_gas_shipper_ofo_match.event_doc_gas_shipper_ofo.nom_value_mmscfh?.trim()?.toLowerCase() === gasShipper.nom_value_mmscfh?.trim()?.toLowerCase()
+              )
             })
             return event_document_ofo && gasShipper.shipper.includes(event_document_ofo.group_id) && isDuplicate
           })
         })
 
-        if(newGasShipper.length == 0){
+        if (newGasShipper.length == 0) {
           throw new HttpException('Event is already up to date', HttpStatus.BAD_REQUEST)
         }
 
@@ -27392,7 +28246,7 @@ export class EventService {
 
       doc7Data.id_runnumber = event_id
     }
-   
+
     // return {
     //   doc7Data: doc7Data
     // }
@@ -27517,8 +28371,8 @@ export class EventService {
     return resDoc
   }
 
-  async doc7Nompoint(payload: any,userId: any) {
-    const { event_date } = payload
+  async doc7Nompoint(payload: any, userId: any) {
+    const {event_date} = payload
     const todayStart = event_date ? getTodayStartAdd7(event_date).toDate() : getTodayStartAdd7().toDate()
     const todayEnd = event_date ? getTodayEndAdd7(event_date).toDate() : getTodayEndAdd7().toDate()
 
@@ -27541,11 +28395,8 @@ export class EventService {
     const otherMaster = await this.prisma.group.findMany({
       where: {
         user_type_id: 4,
-        start_date: { lte: todayEnd },
-        OR: [
-          { end_date: null },
-          { end_date: { gt: todayStart } }
-        ]
+        start_date: {lte: todayEnd},
+        OR: [{end_date: null}, {end_date: {gt: todayStart}}]
       },
       select: {
         id: true,
@@ -27632,7 +28483,7 @@ export class EventService {
                   },
                   where: {
                     user_type_id: {
-                      in: [3,4]
+                      in: [3, 4]
                     }
                   }
                 }
@@ -27655,10 +28506,7 @@ export class EventService {
         ?.map((g: any) => g?.group)
       return {
         ...nE,
-        shipper: [
-          ...Array.from(new Map(shipper_.map((item) => [item.id, item])).values()),
-          ...otherMaster
-        ]
+        shipper: [...Array.from(new Map(shipper_.map((item) => [item.id, item])).values()), ...otherMaster]
       }
     })
 
@@ -27849,7 +28697,7 @@ export class EventService {
     const groupId = group?.id
 
     const result =
-      (userTypeId === 3 || userTypeId === 4)
+      userTypeId === 3 || userTypeId === 4
         ? await this.prisma.event_document_ofo.findFirst({
             where: {
               event_runnumber_ofo_id: Number(id),
@@ -28026,7 +28874,7 @@ export class EventService {
                     },
                     where: {
                       user_type_id: {
-                        in: [3,4]
+                        in: [3, 4]
                       },
                       event_doc_master_id: 7
                     }
@@ -28124,7 +28972,7 @@ export class EventService {
                       event_doc_gas_shipper_ofo: {
                         event_document_ofo: {
                           user_type_id: {
-                            in: [3,4]
+                            in: [3, 4]
                           }
                         }
                       }
@@ -28194,6 +29042,7 @@ export class EventService {
   async doc7Create(payload: any, userId: any, generated?: any) {
     const {
       event_date,
+      event_doc_status_id,
 
       gas_shipper,
 
@@ -28234,8 +29083,8 @@ export class EventService {
     const result = await this.prisma.$transaction(
       async (prisma) => {
         const newDate = getTodayNowAdd7()
-        const todayStart = getYearStartAdd7().toDate()
-        const todayEnd = getYearEndAdd7().toDate()
+        const todayStart = getTodayStartAdd7().toDate()
+        const todayEnd = getTodayEndAdd7().toDate()
 
         const group = await this.prisma.group.findFirst({
           where: {
@@ -28282,7 +29131,7 @@ export class EventService {
             }
           }
         })
-        const eventNumber = `${newDate.format('YYYY')}-OFO-${(eventNumberCount > 0 ? eventNumberCount + 1 : 1).toString().padStart(4, '0')}`
+        const eventNumber = `${newDate.format('YYYYMMDD')}-OFO-${(eventNumberCount > 0 ? eventNumberCount + 1 : 1).toString().padStart(2, '0')}`
 
         const createEventRunnumber = !!id_runnumber
           ? await prisma.event_runnumber_ofo.findFirst({
@@ -28377,20 +29226,12 @@ export class EventService {
         // -----
 
         const versionUse_ = createEventRunnumber?.event_document_ofo?.filter((f: any) => f?.event_doc_master_id === 7) || []
-        const draftMode = versionUse_?.[0]?.event_doc_status_id === 1 ? true : false
-        const contractCodeCount = await prisma.event_document_ofo.count({
-          where: {
-            event_runnumber_ofo_id: createEventRunnumber?.id,
-            document_code: {
-              not: null
-            }
-          }
-        })
+        const draftMode = !generated && versionUse_?.[0]?.event_doc_status_id === 1 ? true : false
 
-        const shipperIdList : number[] = (gas_shipper || []).flatMap((gasShipper: any) => gasShipper.shipper).filter(Number)
+        const shipperIdList: number[] = (gas_shipper || []).flatMap((gasShipper: any) => gasShipper.shipper).filter(Number)
         const uniqueShipperIdSet: Set<number> = new Set(shipperIdList)
         const uniqueShipperIdList: number[] = Array.from(uniqueShipperIdSet)
-        
+
         const groupList = await this.prisma.group.findMany({
           where: {
             id: {
@@ -28409,7 +29250,7 @@ export class EventService {
 
           const tsoCreate = {
             event_date: getTodayNowAdd7(event_date).toDate(),
-            event_doc_status_id: 2,
+            event_doc_status_id: event_doc_status_id || 2,
             doc_7_input_date_time_of_the_incident: doc_7_input_date_time_of_the_incident || null,
             doc_7_input_detail_incident: doc_7_input_detail_incident || null,
             doc_7_input_time_event_start_date: (doc_7_input_time_event_start_date && getTodayNowAdd7(doc_7_input_time_event_start_date).toDate()) || null,
@@ -28486,15 +29327,44 @@ export class EventService {
             }
           })
 
+          await prisma.event_doc_gas_shipper_ofo_match.deleteMany({
+            where: {
+              event_doc_gas_shipper_ofo: {
+                event_document_ofo_id: Number(createEventDocument?.id ?? -1)
+              }
+            }
+          })
+          await prisma.event_doc_gas_shipper_ofo.deleteMany({
+            where: {
+              event_document_ofo_id: (createEventDocument?.id && Number(createEventDocument?.id)) || -1
+            }
+          })
           await prisma.event_document_ofo.deleteMany({
             where: {
               ref_document: Number(createEventDocument?.id ?? -1)
             }
           })
 
+          await prisma.event_doc_gas_shipper_ofo_match.deleteMany({
+            where: {
+              event_doc_gas_shipper_ofo: {
+                event_document_ofo_id: versionUse_?.[0]?.id || -1
+              }
+            }
+          })
           await prisma.event_doc_gas_shipper_ofo.deleteMany({
             where: {
               event_document_ofo_id: versionUse_?.[0]?.id || -1
+            }
+          })
+
+          const contractCodeCount = await prisma.event_document_ofo.count({
+            where: {
+              event_runnumber_ofo_id: createEventRunnumber?.id,
+              event_doc_master_id: 7,
+              document_code: {
+                not: null
+              }
             }
           })
 
@@ -28531,7 +29401,7 @@ export class EventService {
               }
             })
             for (let iShipper = 0; iShipper < (gas_shipper[i]?.shipper || []).length; iShipper++) {
-              const shipperUserTypeId = groupList.find(group => group.id == gas_shipper[i]?.shipper[iShipper])?.user_type_id
+              const shipperUserTypeId = groupList.find((group) => group.id == gas_shipper[i]?.shipper[iShipper])?.user_type_id
               const findDocShipper = await prisma.event_document_ofo.findFirst({
                 where: {
                   ref_document: createEventDocument?.id,
@@ -28545,7 +29415,8 @@ export class EventService {
                     event_doc_gas_shipper_ofo_id: gas_shipper_create?.id
                   }
                 })
-              } else {
+              }
+              else {
                 const shipperCreate = {
                   document_code: contractCodeCount + (numC + 1),
                   event_date: getTodayNowAdd7(event_date).toDate(),
@@ -28559,7 +29430,7 @@ export class EventService {
                   },
                   event_doc_status: {
                     connect: {
-                      id: 2
+                      id: event_doc_status_id || 2
                     }
                   },
                   group: {
@@ -28629,7 +29500,7 @@ export class EventService {
                     doc_7_input_ref_2_text: doc_7_input_ref_2_text
                   }),
                   ...(doc_7_template_history_id && {
-                    doc_7_template_history: { connect: { id: doc_7_template_history_id } }
+                    doc_7_template_history: {connect: {id: doc_7_template_history_id}}
                   }),
 
                   longdo_dict: longdo_dict || null,
@@ -28682,7 +29553,7 @@ export class EventService {
               },
               event_doc_status: {
                 connect: {
-                  id: 2
+                  id: event_doc_status_id || 2
                 }
               },
               group: {
@@ -28764,18 +29635,19 @@ export class EventService {
           }
         } else {
           console.log('!!id_runnumber && !!generate : ', !!id_runnumber && !!generate)
-          let numC = contractCodeCount + 1
 
           const versionUse = createEventRunnumber?.event_document_ofo?.filter((f: any) => f?.event_doc_master_id === 7)
 
-          const version = versionUse.length === 0 ? 1 : Math.max(...versionUse.map((f: any) => f.seq || 0)) + 1
+          const versionMax = versionUse.length === 0 ? 1 : Math.max(...versionUse.map((f: any) => f.seq || 0)) + 1
+          const version = generate ? (versionMax <= 1 ? 1 : versionMax - 1) : versionMax
+          const version_text = `V.${version}`;
 
           const tsoCreate = {
             event_date: getTodayNowAdd7(event_date).toDate(),
             ...(!!generate && !!id_documents
               ? {
                   // event_doc_status_id: 1,
-                  event_doc_status_id: 2,
+                  event_doc_status_id: event_doc_status_id || 2,
                   doc_7_input_date_time_of_the_incident: doc_7_input_date_time_of_the_incident || null,
                   doc_7_input_detail_incident: doc_7_input_detail_incident || null,
                   doc_7_input_time_event_start_date: (doc_7_input_time_event_start_date && getTodayNowAdd7(doc_7_input_time_event_start_date).toDate()) || null,
@@ -28799,7 +29671,7 @@ export class EventService {
                     doc_7_input_order_other_id: doc_7_input_order_other_id || null
                   }),
                   doc_7_input_order_other_value: doc_7_input_order_other_value || null,
-                  
+
                   ...(doc_7_input_ref_1_text && {
                     doc_7_input_ref_1_text: doc_7_input_ref_1_text
                   }),
@@ -28817,8 +29689,10 @@ export class EventService {
                   update_by: Number(userId)
                 }
               : {
-                  version_text: `V.${generate ? version - 1 : version}`,
-                  seq: generate ? version - 1 : version,
+                  // version_text: `V.${generate ? version - 1 : version}`,
+                  // seq: generate ? version - 1 : version,
+                  version_text: version_text,
+                  seq: version,
 
                   event_runnumber_ofo: {
                     connect: {
@@ -28827,7 +29701,7 @@ export class EventService {
                   },
                   event_doc_status: {
                     connect: {
-                      id: generated ? 6 : !!!id_documents ? 1 : 2
+                      id: generated ? 6 : !!!id_documents ? 1 : event_doc_status_id || 2
                     }
                   },
                   group: {
@@ -28897,7 +29771,7 @@ export class EventService {
                     doc_7_input_ref_2_text: doc_7_input_ref_2_text
                   }),
                   ...(doc_7_template_history_id && {
-                    doc_7_template_history: { connect: { id: doc_7_template_history_id } }
+                    doc_7_template_history: {connect: {id: doc_7_template_history_id}}
                   }),
 
                   longdo_dict: longdo_dict || null,
@@ -28913,6 +29787,18 @@ export class EventService {
           }
 
           if (!!id_runnumber && !!generate) {
+            if (generated && createEventRunnumber) {
+              await prisma.event_runnumber_ofo.update({
+                where: {
+                  id: createEventRunnumber.id
+                },
+                data: {
+                  event_doc_ofo_type_id,
+                  event_doc_ofo_gas_tranmiss_id,
+                  event_doc_ofo_gas_tranmiss_other: event_doc_ofo_gas_tranmiss_id != 4 ? null : event_doc_ofo_gas_tranmiss_other
+                }
+              })
+            }
             await prisma.event_document_ofo.update({
               where: {
                 id: Number(id_documents)
@@ -28975,12 +29861,12 @@ export class EventService {
                   }
                 })
 
-
           if (!!id_runnumber && !!generate) {
-            await prisma.event_document_ofo.deleteMany({
+            await prisma.event_doc_gas_shipper_ofo_match.deleteMany({
               where: {
-                ref_document: Number(createEventDocument?.id ?? -1)
-                // event_doc_gas_shipper_ofo_id: Number(gas_shipper[i]?.id),
+                event_doc_gas_shipper_ofo: {
+                  event_document_ofo_id: createEventDocument?.id ?? -1
+                }
               }
             })
             await prisma.event_doc_gas_shipper_ofo.deleteMany({
@@ -28988,7 +29874,50 @@ export class EventService {
                 event_document_ofo_id: createEventDocument?.id ?? -1
               }
             })
+            await prisma.event_document_ofo.deleteMany({
+              where: {
+                ref_document: Number(createEventDocument?.id ?? -1)
+                // event_doc_gas_shipper_ofo_id: Number(gas_shipper[i]?.id),
+              }
+            })
           }
+
+          const exitsGasShipper = await prisma.event_doc_gas_shipper_ofo.findMany({
+            where: {
+              id: {
+                in: (gas_shipper || []).filter((gs: any) => gs?.id).map((gs: any) => gs?.id)
+              }
+            },
+            include: {
+              event_doc_gas_shipper_ofo_match: {
+                include: {
+                  event_document_ofo: true
+                }
+              }
+            }
+          })
+          const contractCodeCount = await prisma.event_document_ofo.count({
+            where: {
+              event_runnumber_ofo_id: createEventRunnumber?.id,
+              version_text: version_text,
+              event_doc_master_id: 7,
+              document_code: {
+                not: null
+              }
+            }
+          })
+          let numC = contractCodeCount + 1
+          const maxPreservedDocumentCode = Math.max(
+            0,
+            ...exitsGasShipper.flatMap((gasShipper: any) =>
+              (gasShipper?.event_doc_gas_shipper_ofo_match || []).map((match: any) => Number(match?.event_document_ofo?.document_code) || 0)
+            )
+          )
+          let nextNewDocumentCode = Math.max(numC, maxPreservedDocumentCode + 1)
+          const preservedShipperDocumentByPreviousId = new Map<number, number>()
+          const newShipperDocumentByGroupId = new Map<number, number>()
+
+          gas_shipper?.sort((a: any, b: any) => Number(a?.id == null) - Number(b?.id == null))
 
           for (let i = 0; i < gas_shipper.length; i++) {
             if (!!id_runnumber && !!generate) {
@@ -29025,7 +29954,7 @@ export class EventService {
                   }
                 })
                 for (let iShipper = 0; iShipper < (gas_shipper[i]?.shipper || []).length; iShipper++) {
-                  const shipperUserTypeId = groupList.find(group => group.id == gas_shipper[i]?.shipper[iShipper])?.user_type_id
+                  const shipperUserTypeId = groupList.find((group) => group.id == gas_shipper[i]?.shipper[iShipper])?.user_type_id
                   const findDocShipper = await prisma.event_document_ofo.findFirst({
                     where: {
                       ref_document: createEventDocument?.id,
@@ -29041,9 +29970,12 @@ export class EventService {
                     })
                   } else {
                     const shipperCreate = {
+                      document_code: generated ? null : (!!!id_documents ? 1 : 2) === 2 ? numC : null,
                       event_date: getTodayNowAdd7(event_date).toDate(),
-                      version_text: `V.${!!generate ? version - 1 : version}`,
-                      seq: !!generate ? version - 1 : version,
+                      // version_text: `V.${!!generate ? version - 1 : version}`,
+                      // seq: !!generate ? version - 1 : version,
+                      version_text: version_text,
+                      seq: version,
                       ref_document: createEventDocument?.id,
                       event_runnumber_ofo: {
                         connect: {
@@ -29053,7 +29985,7 @@ export class EventService {
                       event_doc_status: {
                         connect: {
                           // id: generated ? 6 : 2
-                          id: generated ? 6 : !!!id_documents ? 1 : 2
+                          id: generated ? 6 : !!!id_documents ? 1 : event_doc_status_id || 2
                         }
                       },
                       group: {
@@ -29123,7 +30055,7 @@ export class EventService {
                         doc_7_input_ref_2_text: doc_7_input_ref_2_text
                       }),
                       ...(doc_7_template_history_id && {
-                        doc_7_template_history: { connect: { id: doc_7_template_history_id } }
+                        doc_7_template_history: {connect: {id: doc_7_template_history_id}}
                       }),
 
                       longdo_dict: longdo_dict || null,
@@ -29147,6 +30079,9 @@ export class EventService {
                         event_doc_gas_shipper_ofo_id: gas_shipper_create?.id
                       }
                     })
+                    if ((generated ? null : !!!id_documents ? 1 : 2) === 2) {
+                      numC = numC + 1
+                    }
                   }
                 }
 
@@ -29166,12 +30101,18 @@ export class EventService {
                 }
               } else {
                 for (let iShipper = 0; iShipper < gas_shipper[i]?.shipper.length; iShipper++) {
-                  const shipperUserTypeId = groupList.find(group => group.id == gas_shipper[i]?.shipper[iShipper])?.user_type_id
+                  const shipperUserTypeId = groupList.find((group) => group.id == gas_shipper[i]?.shipper[iShipper])?.user_type_id
+                  const exitsDocumentCode = exitsGasShipper
+                    .find(gasShipper => gasShipper.id == gas_shipper[i]?.id)?.event_doc_gas_shipper_ofo_match
+                    ?.find(gasShipperOfoMatch => gasShipperOfoMatch.event_document_ofo.group_id == gas_shipper[i]?.shipper[iShipper])
+                    ?.event_document_ofo?.document_code
                   const shipperCreate = {
-                    document_code: generated ? 6 : (!!!id_documents ? 1 : 2) === 2 ? numC : null,
+                    document_code: generated ? null : (!!!id_documents ? 1 : 2) === 2 ? (exitsDocumentCode ?? numC) : null,
                     event_date: getTodayNowAdd7(event_date).toDate(),
-                    version_text: `V.${!!generate ? version - 1 : version}`,
-                    seq: !!generate ? version - 1 : version,
+                    // version_text: `V.${!!generate ? version - 1 : version}`,
+                    // seq: !!generate ? version - 1 : version,
+                    version_text: version_text,
+                    seq: version,
                     ref_document: createEventDocument?.id,
                     event_runnumber_ofo: {
                       connect: {
@@ -29181,7 +30122,7 @@ export class EventService {
                     event_doc_status: {
                       connect: {
                         // id: generated ? 6 : 2
-                        id: generated ? 6 : !!!id_documents ? 1 : 2
+                        id: generated ? 6 : !!!id_documents ? 1 : event_doc_status_id || 2
                       }
                     },
                     group: {
@@ -29251,7 +30192,7 @@ export class EventService {
                       doc_7_input_ref_2_text: doc_7_input_ref_2_text
                     }),
                     ...(doc_7_template_history_id && {
-                      doc_7_template_history: { connect: { id: doc_7_template_history_id } }
+                      doc_7_template_history: {connect: {id: doc_7_template_history_id}}
                     }),
 
                     longdo_dict: longdo_dict || null,
@@ -29338,12 +30279,45 @@ export class EventService {
                 }
               })
               for (let iShipper = 0; iShipper < gas_shipper[i]?.shipper.length; iShipper++) {
-                const shipperUserTypeId = groupList.find(group => group.id == gas_shipper[i]?.shipper[iShipper])?.user_type_id
+                const shipperGroupId = gas_shipper[i]?.shipper[iShipper]
+                const shipperUserTypeId = groupList.find((group) => group.id == shipperGroupId)?.user_type_id
+                const isNewGasShipper = gas_shipper[i]?.id === null
+                const assignDocumentCode = (generated ? 6 : !!!id_documents ? 1 : 2) === 2
+
+                const previousDocuments = isNewGasShipper
+                  ? [null]
+                  : (exitsGasShipper
+                      .find((gasShipper: any) => gasShipper.id == gas_shipper[i]?.id)?.event_doc_gas_shipper_ofo_match || [])
+                      .filter((match: any) => match?.event_document_ofo?.group_id == shipperGroupId)
+                      .map((match: any) => match.event_document_ofo)
+                const documentTargets = previousDocuments.length > 0 ? previousDocuments : [null]
+
+                for (const previousDocument of documentTargets) {
+                const previousDocumentId = previousDocument?.id
+                const reusedDocumentId = isNewGasShipper
+                  ? newShipperDocumentByGroupId.get(Number(shipperGroupId))
+                  : previousDocumentId != null
+                    ? preservedShipperDocumentByPreviousId.get(previousDocumentId)
+                    : undefined
+                if (reusedDocumentId) {
+                  await prisma.event_doc_gas_shipper_ofo_match.create({
+                    data: {
+                      event_document_ofo_id: reusedDocumentId,
+                      event_doc_gas_shipper_ofo_id: gas_shipper_create?.id
+                    }
+                  })
+                  continue
+                }
+
+                const exitsDocumentCode = previousDocument?.document_code
+                const useNewDocumentCode = isNewGasShipper || exitsDocumentCode == null
                 const shipperCreate = {
-                  document_code: generated ? 6 : (!!!id_documents ? 1 : 2) === 2 ? numC : null,
+                  document_code: assignDocumentCode ? (useNewDocumentCode ? nextNewDocumentCode : exitsDocumentCode) : null,
                   event_date: getTodayNowAdd7(event_date).toDate(),
-                  version_text: `V.${!!generate ? version - 1 : version}`,
-                  seq: !!generate ? version - 1 : version,
+                  // version_text: `V.${!!generate ? version - 1 : version}`,
+                  // seq: !!generate ? version - 1 : version,
+                  version_text: version_text,
+                  seq: version,
                   ref_document: createEventDocument?.id,
                   event_runnumber_ofo: {
                     connect: {
@@ -29353,7 +30327,7 @@ export class EventService {
                   event_doc_status: {
                     connect: {
                       // id: generated ? 6 : 2
-                      id: generated ? 6 : !!!id_documents ? 1 : 2
+                      id: generated ? 6 : !!!id_documents ? 1 : event_doc_status_id || 2
                     }
                   },
                   group: {
@@ -29425,7 +30399,7 @@ export class EventService {
                     doc_7_input_ref_2_text: doc_7_input_ref_2_text
                   }),
                   ...(doc_7_template_history_id && {
-                    doc_7_template_history: { connect: { id: doc_7_template_history_id } }
+                    doc_7_template_history: {connect: {id: doc_7_template_history_id}}
                   }),
 
                   create_date: getTodayNowAdd7().toDate(),
@@ -29447,8 +30421,15 @@ export class EventService {
                     event_doc_gas_shipper_ofo_id: gas_shipper_create?.id
                   }
                 })
-                if ((generated ? 6 : !!!id_documents ? 1 : 2) === 2) {
-                  numC = numC + 1
+                if (isNewGasShipper) {
+                  newShipperDocumentByGroupId.set(Number(shipperGroupId), createEventDocumentShipper?.id)
+                } else if (previousDocumentId != null) {
+                  preservedShipperDocumentByPreviousId.set(previousDocumentId, createEventDocumentShipper?.id)
+                }
+                if (assignDocumentCode && useNewDocumentCode) {
+                  nextNewDocumentCode = nextNewDocumentCode + 1
+                  numC = nextNewDocumentCode
+                }
                 }
               }
 
@@ -29478,7 +30459,7 @@ export class EventService {
               },
               event_doc_status: {
                 connect: {
-                  id: generated ? 6 : 2
+                  id: generated ? 6 : !!!id_documents ? 1 : event_doc_status_id || 2
                 }
               },
               group: {
@@ -29588,7 +30569,8 @@ export class EventService {
       }
     })
 
-    !generate && !generated && !id_documents && (await this.sendEmailCondition(result?.emailUse, findOnce, payload, 7, userId))
+    // https://app.clickup.com/t/9018502823/86exmx0uk
+    !generate && !generated && !id_documents && result?.createEventDocument?.event_doc_status_id !== 1 && (await this.sendEmailCondition(result?.emailUse, findOnce, payload, 7, userId))
 
     return findOnce
   }
@@ -29631,7 +30613,7 @@ export class EventService {
     const groupId = group?.id
 
     const result =
-      (userTypeId === 3 || userTypeId === 4)
+      userTypeId === 3 || userTypeId === 4
         ? await this.prisma.event_document_ofo.findMany({
             where: {
               event_runnumber_ofo_id: Number(id),
@@ -29766,7 +30748,7 @@ export class EventService {
                     },
                     where: {
                       user_type_id: {
-                        in: [3,4]
+                        in: [3, 4]
                       },
                       event_doc_master_id: 7
                     }
@@ -29921,7 +30903,7 @@ export class EventService {
     const groupId = group?.id
 
     const result =
-      (userTypeId === 3 || userTypeId === 4)
+      userTypeId === 3 || userTypeId === 4
         ? await this.prisma.event_document_ofo.findFirst({
             where: {
               id: Number(id)
@@ -30163,7 +31145,7 @@ export class EventService {
                     },
                     where: {
                       user_type_id: {
-                        in: [3,4]
+                        in: [3, 4]
                       },
                       event_doc_master_id: 7,
                       ref_document: Number(id)
@@ -30507,6 +31489,55 @@ export class EventService {
         }
       })
 
+      if(userTypeId === 3 || userTypeId === 4){
+        const docId = await prisma.event_document_ofo.findFirst({
+          where: {
+            id: Number(id)
+          },
+          select: {
+            id: true,
+            ref_document: true,
+          }
+        })
+        const sameGroupDocumentWhere = {
+          id: {
+            not: docId?.id
+          },
+          ref_document: docId?.ref_document,
+          event_doc_master_id: 7,
+          group_id: groupId
+        }
+        const sameGroupDocuments = await prisma.event_document_ofo.findMany({
+          where: sameGroupDocumentWhere,
+          select: {
+            id: true
+          }
+        })
+        await prisma.event_document_ofo.updateMany({
+          where: sameGroupDocumentWhere,
+          data: {
+            update_date: getTodayNowAdd7().toDate(),
+            update_date_num: getTodayNowAdd7().unix(),
+            update_by: Number(userId),
+            event_doc_status_id: event_doc_status_id
+          }
+        })
+        if (sameGroupDocuments.length > 0) {
+          await prisma.event_document_ofo_action.createMany({
+            data: sameGroupDocuments.map((document) => ({
+              event_document_ofo_id: document.id,
+              event_doc_status_id: event_doc_status_id,
+              group_id: groupId,
+              user_type_id: userTypeId,
+              event_doc_master_id: 7,
+              create_date: getTodayNowAdd7().toDate(),
+              create_date_num: getTodayNowAdd7().unix(),
+              create_by: Number(userId)
+            }))
+          })
+        }
+      }
+
       const eventRunId = await prisma.event_runnumber_ofo.findFirst({
         where: {
           event_document_ofo: {
@@ -30564,6 +31595,7 @@ export class EventService {
         create_by: true,
         group: true,
         group_id: true,
+        document_code: true,
         event_runnumber_ofo: {
           include: {
             event_doc_ofo_type: true,
@@ -30578,7 +31610,7 @@ export class EventService {
         account_manage: {
           some: {
             user_type_id: {
-              in: [3,4]
+              in: [3, 4]
             },
             account_role: {
               some: {
@@ -30623,7 +31655,12 @@ export class EventService {
     try {
       const emailNotificationData = await emailNotificationDAM(this.prisma, 42) // emailNotificationData?.subject subject: emailNotificationData?.subject || "", detail: emailNotificationData?.detail || "",
       const tsoMail = await emailGetpermissionEmailTSO(this.prisma, 1013) // menus_id event 105 | (doc 1 2 3) Off-spec Gas 107 | (doc 3.9 4 5 6) Emergency/Difficult Day 106 | (doc 7 8) OFO 1013
-      if(payload){
+      
+      const fileNameEventNumber = docId?.event_runnumber_ofo?.event_nember?.replaceAll('OFO', 'OFO1')?.replaceAll('IF', 'IF1') || 'ofo_document';
+      const fileName = docId?.document_code ? 
+        `${fileNameEventNumber}-${docId?.document_code?.toString()?.padStart(2, '0') || ''}-${docId?.group?.name || ''}.pdf` :
+        `${fileNameEventNumber}.pdf`;
+      if (payload) {
         const originalData = {
           cc: null,
           header: header,
@@ -30636,11 +31673,12 @@ export class EventService {
           <div>
             <ul>
               <li>Event Code: ${docId?.event_runnumber_ofo?.event_nember || ''}</li>
-              <li>ระบบส่งก๊าซ :  ${(payload?.event_doc_ofo_gas_tranmiss_id === 5 || payload?.event_doc_ofo_gas_tranmiss === 5) ? payload?.event_doc_ofo_gas_tranmiss_other : payload?.event_doc_ofo_gas_tranmiss?.name || ''}</li>
+              <li>ระบบส่งก๊าซ :  ${payload?.event_doc_ofo_gas_tranmiss_id === 5 || payload?.event_doc_ofo_gas_tranmiss === 5 ? payload?.event_doc_ofo_gas_tranmiss_other : payload?.event_doc_ofo_gas_tranmiss?.name || ''}</li>
             </ul>
           </div>
           `,
-          filename: 'ofo_document.pdf',
+          // filename: 'ofo_document.pdf',
+          filename: fileName,
           contentType: 'application/pdf'
         }
         await sendEmailProviderCustomDocs(originalData)
@@ -30650,7 +31688,7 @@ export class EventService {
     return findOnce
   }
 
-  async doc7PDF(id: any, userId: any, res: any, shipperIds?: any, buff?: any) {
+  async doc7PDF(id: any, userId: any, res: any, shipperIds?: any, buff?: any, previewDocument?: any) {
     const logoImage = `data:image/png;base64,${logoPtt}`
     const logoUsed = `data:image/png;base64,${used}`
     const logoNotUsed = `data:image/png;base64,${notUsed}`
@@ -30681,10 +31719,10 @@ export class EventService {
         }
       }
     })
-    const userTypeId = group?.user_type?.id
+    const userTypeId = previewDocument ? 3 : group?.user_type?.id
     const groupId = group?.id
     if (userTypeId === 3 || userTypeId === 4) {
-      const findRunnumber = await this.prisma.event_runnumber_ofo?.findFirst({
+      const findRunnumber = previewDocument?.event_runnumber_ofo ?? (await this.prisma.event_runnumber_ofo?.findFirst({
         where: {
           event_document_ofo: {
             some: {
@@ -30692,11 +31730,276 @@ export class EventService {
             }
           }
         }
+      }))
+      const rdoc1Find = previewDocument ?? (await this.doc7FindDoc(id, userId, null, shipperIds))
+
+      let dataToGenPdfList = [rdoc1Find]
+      let archive: any = undefined
+      const sameGroupDocuments = previewDocument ? [] : await this.prisma.event_document_ofo.findMany({
+        where: {
+          ref_document: rdoc1Find?.ref_document,
+          event_doc_master_id: 7,
+          group_id: groupId
+        },
+        include: {
+          event_runnumber_ofo: {
+            include: {
+              event_status: true,
+              event_document_ofo: {
+                include: {
+                  event_doc_status: true,
+                  group: true,
+                  user_type: true
+                },
+                where: {
+                  user_type_id: {
+                    in: [3, 4]
+                  },
+                  event_doc_master_id: 7,
+                  ref_document: Number(id)
+                }
+              }
+            }
+          },
+          event_doc_master: true,
+          event_doc_status: true,
+          event_document_ofo_cc_email: true,
+          event_document_ofo_email_group_for_event: {
+            include: {
+              edit_email_group_for_event: true
+            }
+          },
+          group: true,
+          user_type: true,
+          create_by_account: {
+            select: {
+              id: true,
+              email: true,
+              first_name: true,
+              last_name: true,
+              signature_base_64: true
+            }
+          },
+          update_by_account: {
+            select: {
+              id: true,
+              email: true,
+              first_name: true,
+              last_name: true,
+              signature_base_64: true
+            }
+          },
+          event_document_ofo_file: {
+            include: {
+              create_by_account: {
+                select: {
+                  id: true,
+                  email: true,
+                  first_name: true,
+                  last_name: true
+                }
+              },
+              update_by_account: {
+                select: {
+                  id: true,
+                  email: true,
+                  first_name: true,
+                  last_name: true
+                }
+              }
+            },
+            orderBy: {
+              id: 'desc'
+            }
+          },
+          event_document_ofo_file_pdf: {
+            include: {
+              create_by_account: {
+                select: {
+                  id: true,
+                  email: true,
+                  first_name: true,
+                  last_name: true
+                }
+              },
+              update_by_account: {
+                select: {
+                  id: true,
+                  email: true,
+                  first_name: true,
+                  last_name: true
+                }
+              }
+            }
+          },
+          event_document_ofo_action: {
+            include: {
+              event_doc_master: true,
+              event_doc_status: true,
+              group: true,
+              user_type: true,
+              create_by_account: {
+                select: {
+                  id: true,
+                  email: true,
+                  first_name: true,
+                  last_name: true,
+                  signature: true,
+                  signature_base_64: true
+                }
+              },
+              update_by_account: {
+                select: {
+                  id: true,
+                  email: true,
+                  first_name: true,
+                  last_name: true,
+                  signature: true,
+                  signature_base_64: true
+                }
+              }
+            },
+            orderBy: {
+              id: 'desc'
+            }
+          },
+          event_doc_gas_shipper_ofo_match: {
+            include: {
+              event_doc_gas_shipper_ofo: {
+                include: {
+                  event_document_ofo: true,
+                  event_doc_gas_shipper_ofo_file: {
+                    include: {
+                      create_by_account: {
+                        select: {
+                          id: true,
+                          email: true,
+                          first_name: true,
+                          last_name: true
+                        }
+                      },
+                      update_by_account: {
+                        select: {
+                          id: true,
+                          email: true,
+                          first_name: true,
+                          last_name: true
+                        }
+                      }
+                    }
+                  },
+                  nomination_point: {
+                    include: {
+                      area: true
+                    }
+                  }
+                }
+              },
+              event_document_ofo: true
+            },
+            where: {
+              event_document_ofo_id: {
+                not: null
+              }
+            }
+          },
+          event_doc_gas_shipper_ofo: {
+            include: {
+              event_doc_gas_shipper_ofo_match: {
+                where: {
+                  event_document_ofo_id: {
+                    not: null
+                  }
+                },
+                include: {
+                  event_document_ofo: true,
+                  event_doc_gas_shipper_ofo: {
+                    include: {
+                      event_document_ofo: true,
+                      event_doc_gas_shipper_ofo_file: {
+                        include: {
+                          create_by_account: {
+                            select: {
+                              id: true,
+                              email: true,
+                              first_name: true,
+                              last_name: true
+                            }
+                          },
+                          update_by_account: {
+                            select: {
+                              id: true,
+                              email: true,
+                              first_name: true,
+                              last_name: true
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              event_doc_gas_shipper_ofo_file: {
+                include: {
+                  create_by_account: {
+                    select: {
+                      id: true,
+                      email: true,
+                      first_name: true,
+                      last_name: true
+                    }
+                  },
+                  update_by_account: {
+                    select: {
+                      id: true,
+                      email: true,
+                      first_name: true,
+                      last_name: true
+                    }
+                  }
+                },
+                orderBy: {
+                  id: 'desc'
+                }
+              },
+              nomination_point: {
+                include: {
+                  area: true
+                }
+              }
+            }
+          },
+          doc_7_template_history: {
+            include: {
+              event_template: {
+                select: {
+                  id: true,
+                  template_name: true
+                }
+              }
+            }
+          }
+        },
+        orderBy: {
+          id: 'asc'
+        }
       })
-      const rdoc1Find = await this.doc7FindDoc(id, userId, null, shipperIds)
+      if (sameGroupDocuments.length > 1) {
+        dataToGenPdfList = []
+        for (const document of sameGroupDocuments) {
+          dataToGenPdfList.push(Number(document.id) === Number(rdoc1Find?.id) ? rdoc1Find : await this.doc7FindDoc(document.id, userId, null, shipperIds))
+        }
+        archive = archiver('zip')
+        !!!buff && res.setHeader('Content-Type', 'application/zip')
+        !!!buff && res.setHeader('Content-Disposition', 'attachment; filename=documents.zip')
+        !!!buff && archive.pipe(res)
+      }
 
       const groupName = group?.name
-      const document_code_doc7 = `${findRunnumber?.event_nember}/${rdoc1Find?.document_code || ''}-${groupName}`
+      for (let i = 0; i < dataToGenPdfList.length; i++) {
+      const rdoc1Find = dataToGenPdfList[i]
+      const document_code_doc7 = `${findRunnumber?.event_nember?.replaceAll('OFO', 'OFO1')?.replaceAll('IF', 'IF1')}-${rdoc1Find?.document_code ? `${rdoc1Find?.document_code.toString().padStart(2, '0')}-${groupName}` : 'Auto Gen'}`
 
       const event_document_action = rdoc1Find?.event_document_ofo_action
 
@@ -30706,7 +32009,7 @@ export class EventService {
 
       // const toCompany = toAction?.group?.company_name || ''
       const userType_ = toAction?.group?.user_type_id // (userType_ === 3 ? ' Shipper' : "")
-      const toCompany = (toAction?.group?.name && toAction?.group?.name + (userType_ === 3 ? ' Shipper' : "")) || ''
+      const toCompany = (toAction?.group?.name && toAction?.group?.name + (userType_ === 3 ? ' Shipper' : '')) || ''
       const toDate = dayjs(toAction?.create_date).locale('th')
       const toSignature = (toAction?.event_doc_status_id !== 1 && toAction?.event_doc_status_id !== 2 && toAction?.event_doc_status_id !== 6 && toAction?.create_by_account?.signature_base_64) || '' //
 
@@ -30962,7 +32265,7 @@ export class EventService {
                     alignment: 'right'
                   },
                   {
-                    text: `วันเดือนปีเอกสาร: ……${event_runnumber.format('DD')}…/……${event_runnumber.format('MMM')}……${event_runnumber.format('BBBB')}…………`,
+                    text: `วันเดือนปีเอกสาร: ……${event_runnumber.format('DD')}…/…${event_runnumber.format('MMM')}…/…${event_runnumber.format('BBBB')}…………`,
                     fontSize: 12,
                     alignment: 'right'
                   }
@@ -31217,7 +32520,6 @@ export class EventService {
                             decoration: 'underline'
                           },
                           ...(input_time_event_end_date && [
-
                             {
                               width: 'auto',
                               text: ` ให้แล้วเสร็จภายใน `
@@ -31237,7 +32539,7 @@ export class EventService {
                               text: `${input_time_event_end_time}`,
                               decoration: 'underline'
                             }
-                          ]),
+                          ])
                         ],
                         columnGap: 5,
                         margin: [0, 0, 0, 5]
@@ -31265,7 +32567,7 @@ export class EventService {
                             width: 'auto',
                             bold: true,
                             text: `ส่วนของผู้ใช้บริการ/คู่สัญญาของผู้ใช้บริการ`
-                          },
+                          }
                         ],
                         columnGap: 5,
                         margin: [0, 0, 0, 5]
@@ -31285,7 +32587,7 @@ export class EventService {
                         ],
                         columnGap: 5,
                         margin: [0, 0, 0, 5]
-                      },
+                      }
                     ],
                     margin: [5, 5, 5, 5]
                   }
@@ -31306,97 +32608,27 @@ export class EventService {
               body: [
                 [
                   {
-                    stack: [
-                      // { text: `แจ้งโดย ${fromFullname}` },
-                      // fromSignature
-                      //   ? {
-                      //       columns: [
-                      //         { text: '(', width: 'auto', alignment: 'right' },
-                      //         {
-                      //           image: fromSignature, // base64 หรือ path
-                      //           width: 50,
-                      //           alignment: 'center',
-                      //         },
-                      //         { text: ')', width: 'auto', alignment: 'left' },
-                      //       ],
-                      //       columnGap: 15, // ระยะห่างระหว่างวงเล็บกับภาพ
-                      //       margin: [0, 2, 0, 5], // ปรับระยะรอบภาพ
-                      //     }
-                      //   : { text: `(                                   )` },
-                      fromSignature
-                        ? {
-                            columns: [
-                              {
-                                // text: 'รับทราบโดย',
-                                text: 'แจ้งโดย', // https://app.clickup.com/t/86eum0p1r
-                                width: 'auto',
-                                alignment: 'right'
-                              },
-                              {
-                                image: fromSignature, // base64 หรือ path
-                                width: 50,
-                                alignment: 'center'
-                              }
-                            ],
-                            columnGap: 15, // ระยะห่างระหว่างวงเล็บกับภาพ
-                            margin: [0, 2, 0, 5] // ปรับระยะรอบภาพ
-                          }
-                        : {
-                            text: `แจ้งโดย `
-                          },
-                      {
-                        text: fromFullname ? `( ${fromFullname} )` : `(                                   )`
-                      },
-                      {
-                        text: `หน่วยงาน ${fromCompany} (ผู้ให้บริการ)`
-                      },
-                      {
-                        text: `เวลา : ${fromDate.format('HH:mm')} น. วันที่/เดือน/ปี: ${fromDate.format('DD')} / ${fromDate.format('MM')} / ${fromDate.format('BB')}`
-                      }
-                    ],
+                    stack: this.pdfSignBlock({
+                      label: 'แจ้งโดย',
+                      signature: fromSignature,
+                      name: fromFullname,
+                      company: fromCompany,
+                      role: 'ผู้ให้บริการ',
+                      timeText: fromDate.format('HH:mm'),
+                      dateText: `${fromDate.format('DD')} / ${fromDate.format('MM')} / ${fromDate.format('BBBB')}`
+                    }),
                     margin: [5, 5, 5, 5]
                   },
                   {
-                    stack: [
-                      // { text: `รับทราบโดย${rdoc1Find?.event_doc_status?.id === 2 ? ' ' : toFullname}` },
-                      // rdoc1Find?.event_doc_status?.id === 5 && toSignature
-                      event_doc_status === 5 && toSignature
-                        ? {
-                            columns: [
-                              {
-                                text: 'รับทราบโดย',
-                                width: 'auto',
-                                alignment: 'right'
-                              },
-                              // { text: 'รับทราบโดย', width: 'auto', alignment: 'right' },
-                              {
-                                image: toSignature, // base64 หรือ path
-                                width: 50,
-                                alignment: 'center'
-                              }
-                              // { text: ')', width: 'auto', alignment: 'left' },
-                            ],
-                            columnGap: 5, // ระยะห่างระหว่างวงเล็บกับภาพ
-                            margin: [0, 2, 0, 5] // ปรับระยะรอบภาพ
-                          }
-                        : {
-                            text: `รับทราบโดย`
-                          },
-                      {
-                        text: event_doc_status === 5 ? `(${toFullname})` : '(…………………………………………………………)'
-                      },
-                      {
-                        text: `หน่วยงาน ${event_doc_status === 2 ? '………………………………………………………………' : toCompany}`
-                      },
-                      {
-                        text: `(ผู้ใช้บริการ/คู่สัญญาของผู้ใช้บริการ/ผู้เกี่ยวข้อง)`,
-                        width: 'auto',
-                        alignment: 'center'
-                      },
-                      {
-                        text: `เวลา : ${event_doc_status === 2 ? ' ' : toDate.format('HH:mm')} น. วันที่/เดือน/ปี: ${event_doc_status === 2 ? ' ' : toDate.format('DD')} / ${event_doc_status === 2 ? ' ' : toDate.format('MM')} / ${event_doc_status === 2 ? ' ' : toDate.format('BB')}`
-                      }
-                    ],
+                    stack: this.pdfSignBlock({
+                      label: 'รับทราบโดย',
+                      signature: event_doc_status === 5 ? toSignature : '',
+                      name: event_doc_status === 5 ? toFullname : '',
+                      company: event_doc_status === 2 ? '' : toCompany,
+                      role: 'ผู้ใช้บริการ/คู่สัญญาของผู้ใช้บริการ/ผู้เกี่ยวข้อง',
+                      timeText: event_doc_status === 2 ? ' ' : toDate.format('HH:mm'),
+                      dateText: event_doc_status === 2 ? ' ' : `${toDate.format('DD')} / ${toDate.format('MM')} / ${toDate.format('BBBB')}`
+                    }),
                     margin: [5, 5, 5, 5]
                   }
                 ]
@@ -31425,7 +32657,16 @@ export class EventService {
         }
       }
 
-      if (buff) {
+      if (dataToGenPdfList.length > 1) {
+        const buffer = await this.getPdfBuffer(docDefinition)
+        const fileNameEventNumber = event_nember || 'ofo_document'
+        const fileName = rdoc1Find?.document_code
+          ? `${fileNameEventNumber}-${rdoc1Find?.document_code?.toString()?.padStart(2, '0') || ''}-${groupName}.pdf`
+          : `${fileNameEventNumber}.pdf`
+        archive.append(buffer, {
+          name: fileName
+        })
+      } else if (buff) {
         return new Promise<Buffer>((resolve, reject) => {
           const pdfDocGenerator = pdfMake.createPdf(docDefinition)
           pdfDocGenerator.getBuffer((buffer) => {
@@ -31433,12 +32674,30 @@ export class EventService {
           })
         })
       } else {
+        const fileNameEventNumber = event_nember || 'ofo_document';
+        const fileName = rdoc1Find?.document_code ? 
+          `${fileNameEventNumber}-${rdoc1Find?.document_code?.toString()?.padStart(2, '0') || ''}-${groupName}.pdf` :
+          `${fileNameEventNumber}.pdf`;
         const pdfDocGenerator = pdfMake.createPdf(docDefinition)
         pdfDocGenerator.getBuffer((buffer) => {
           res.setHeader('Content-Type', 'application/pdf')
-          res.setHeader('Content-Disposition', `attachment; filename=offspec_${id}.pdf`)
+          res.setHeader('Content-Disposition', `attachment; filename=${fileName}`)
           res.end(buffer)
         })
+      }
+      }
+      if (dataToGenPdfList.length > 1) {
+        if (buff) {
+          return await new Promise<Buffer>((resolve, reject) => {
+            const chunks: Buffer[] = []
+            archive.on('data', (chunk) => chunks.push(chunk))
+            archive.on('end', () => resolve(Buffer.concat(chunks)))
+            archive.on('error', (err) => reject(err))
+            archive.finalize()
+          })
+        } else {
+          await archive.finalize()
+        }
       }
     } else {
       const archive = archiver('zip')
@@ -31486,7 +32745,7 @@ export class EventService {
           }
         })
         const rdoc1Find = await this.doc7FindDoc(id, userId, null, group_id)
-        const document_code_doc7 = `${findRunnumber?.event_nember}/${rdoc1Find?.document_code || ''}-${groups?.name}`
+        const document_code_doc7 = `${findRunnumber?.event_nember?.replaceAll('OFO', 'OFO1')?.replaceAll('IF', 'IF1')}-${rdoc1Find?.document_code ? `${rdoc1Find?.document_code.toString().padStart(2, '0')}-${groups?.name}` : 'Auto Gen'}`
         const event_document_action = rdoc1Find?.event_document_ofo_action
 
         const toAction = event_document_action?.find(
@@ -31502,7 +32761,7 @@ export class EventService {
         const groupName = group?.name
         // const toCompany = toAction?.group?.company_name || ''
         const userType_ = toAction?.group?.user_type_id // (userType_ === 3 ? ' Shipper' : "")
-        const toCompany = (toAction?.group?.name && toAction?.group?.name + (userType_ === 3 ? ' Shipper' : "")) || ''
+        const toCompany = (toAction?.group?.name && toAction?.group?.name + (userType_ === 3 ? ' Shipper' : '')) || ''
         const toDate = dayjs(toAction?.create_date).locale('th')
         const toSignature = (toAction?.event_doc_status_id !== 1 && toAction?.event_doc_status_id !== 2 && toAction?.event_doc_status_id !== 6 && toAction?.create_by_account?.signature_base_64) || '' //
 
@@ -31736,7 +32995,7 @@ export class EventService {
                       alignment: 'right'
                     },
                     {
-                      text: `วันเดือนปีเอกสาร: ……${event_runnumber.format('DD')}…/……${event_runnumber.format('MMM')}……${event_runnumber.format('BBBB')}…………`,
+                      text: `วันเดือนปีเอกสาร: ……${event_runnumber.format('DD')}…/…${event_runnumber.format('MMM')}…/…${event_runnumber.format('BBBB')}…………`,
                       fontSize: 12,
                       alignment: 'right'
                     }
@@ -31991,7 +33250,6 @@ export class EventService {
                               decoration: 'underline'
                             },
                             ...(input_time_event_end_date && [
-
                               {
                                 width: 'auto',
                                 text: ` ให้แล้วเสร็จภายใน `
@@ -32011,7 +33269,7 @@ export class EventService {
                                 text: `${input_time_event_end_time}`,
                                 decoration: 'underline'
                               }
-                            ]),
+                            ])
                             // {
                             //   width: 'auto',
                             //   text: ` ให้แล้วเสร็จภายใน `
@@ -32059,7 +33317,7 @@ export class EventService {
                               width: 'auto',
                               bold: true,
                               text: `ส่วนของผู้ใช้บริการ/คู่สัญญาของผู้ใช้บริการ`
-                            },
+                            }
                           ],
                           columnGap: 5,
                           margin: [0, 0, 0, 5]
@@ -32100,97 +33358,27 @@ export class EventService {
                 body: [
                   [
                     {
-                      stack: [
-                        // { text: `แจ้งโดย ${fromFullname}` },
-                        // fromSignature
-                        //   ? {
-                        //       columns: [
-                        //         { text: '(', width: 'auto', alignment: 'right' },
-                        //         {
-                        //           image: fromSignature, // base64 หรือ path
-                        //           width: 50,
-                        //           alignment: 'center',
-                        //         },
-                        //         { text: ')', width: 'auto', alignment: 'left' },
-                        //       ],
-                        //       columnGap: 15, // ระยะห่างระหว่างวงเล็บกับภาพ
-                        //       margin: [0, 2, 0, 5], // ปรับระยะรอบภาพ
-                        //     }
-                        //   : { text: `(                                   )` },
-                        fromSignature
-                          ? {
-                              columns: [
-                                {
-                                  // text: 'รับทราบโดย',
-                                  text: 'แจ้งโดย', // https://app.clickup.com/t/86eum0p1r
-                                  width: 'auto',
-                                  alignment: 'right'
-                                },
-                                {
-                                  image: fromSignature, // base64 หรือ path
-                                  width: 50,
-                                  alignment: 'center'
-                                }
-                              ],
-                              columnGap: 15, // ระยะห่างระหว่างวงเล็บกับภาพ
-                              margin: [0, 2, 0, 5] // ปรับระยะรอบภาพ
-                            }
-                          : {
-                              text: `แจ้งโดย `
-                            },
-                        {
-                          text: fromFullname ? `( ${fromFullname} )` : `(                                   )`
-                        },
-                        {
-                          text: `หน่วยงาน ${fromCompany} (ผู้ให้บริการ)`
-                        },
-                        {
-                          text: `เวลา : ${fromDate.format('HH:mm')} น. วันที่/เดือน/ปี: ${fromDate.format('DD')} / ${fromDate.format('MM')} / ${fromDate.format('BB')}`
-                        }
-                      ],
+                      stack: this.pdfSignBlock({
+                        label: 'แจ้งโดย',
+                        signature: fromSignature,
+                        name: fromFullname,
+                        company: fromCompany,
+                        role: 'ผู้ให้บริการ',
+                        timeText: fromDate.format('HH:mm'),
+                        dateText: `${fromDate.format('DD')} / ${fromDate.format('MM')} / ${fromDate.format('BBBB')}`
+                      }),
                       margin: [5, 5, 5, 5]
                     },
                     {
-                      stack: [
-                        // { text: `รับทราบโดย${rdoc1Find?.event_doc_status?.id === 2 ? ' ' : toFullname}` },
-                        // rdoc1Find?.event_doc_status?.id === 5 && toSignature
-                        event_doc_status === 5 && toSignature
-                          ? {
-                              columns: [
-                                {
-                                  text: 'รับทราบโดย',
-                                  width: 'auto',
-                                  alignment: 'right'
-                                },
-                                // { text: 'รับทราบโดย', width: 'auto', alignment: 'right' },
-                                {
-                                  image: toSignature, // base64 หรือ path
-                                  width: 50,
-                                  alignment: 'center'
-                                }
-                                // { text: ')', width: 'auto', alignment: 'left' },
-                              ],
-                              columnGap: 5, // ระยะห่างระหว่างวงเล็บกับภาพ
-                              margin: [0, 2, 0, 5] // ปรับระยะรอบภาพ
-                            }
-                          : {
-                              text: `รับทราบโดย`
-                            },
-                        {
-                          text: event_doc_status === 5 ? `(${toFullname})` : '(…………………………………………………………)'
-                        },
-                        {
-                          text: `หน่วยงาน ${event_doc_status === 2 ? '………………………………………………………………' : toCompany}`
-                        },
-                        {
-                          text: `(ผู้ใช้บริการ/คู่สัญญาของผู้ใช้บริการ/ผู้เกี่ยวข้อง)`,
-                          width: 'auto',
-                          alignment: 'center'
-                        },
-                        {
-                          text: `เวลา : ${event_doc_status === 2 ? ' ' : toDate.format('HH:mm')} น. วันที่/เดือน/ปี: ${event_doc_status === 2 ? ' ' : toDate.format('DD')} / ${event_doc_status === 2 ? ' ' : toDate.format('MM')} / ${event_doc_status === 2 ? ' ' : toDate.format('BB')}`
-                        }
-                      ],
+                      stack: this.pdfSignBlock({
+                        label: 'รับทราบโดย',
+                        signature: event_doc_status === 5 ? toSignature : '',
+                        name: event_doc_status === 5 ? toFullname : '',
+                        company: event_doc_status === 2 ? '' : toCompany,
+                        role: 'ผู้ใช้บริการ/คู่สัญญาของผู้ใช้บริการ/ผู้เกี่ยวข้อง',
+                        timeText: event_doc_status === 2 ? ' ' : toDate.format('HH:mm'),
+                        dateText: event_doc_status === 2 ? ' ' : `${toDate.format('DD')} / ${toDate.format('MM')} / ${toDate.format('BBBB')}`
+                      }),
                       margin: [5, 5, 5, 5]
                     }
                   ]
@@ -32220,9 +33408,14 @@ export class EventService {
         }
 
         const buffer = await this.getPdfBuffer(docDefinition) // แปลงเป็น Buffer แบบ Node.js
+        const fileNameEventNumber = event_nember || 'ofo_document';
+        const fileName = rdoc1Find?.document_code ? 
+          `${fileNameEventNumber}-${rdoc1Find?.document_code?.toString()?.padStart(2, '0') || ''}-${groups?.name}.pdf` :
+          `${fileNameEventNumber}.pdf`;
 
         archive.append(buffer, {
-          name: `offspec_${group_name}.pdf`
+          // name: `offspec_${group_name}.pdf`
+          name: fileName,
         })
       }
       if (buff) {
@@ -32372,7 +33565,7 @@ export class EventService {
     const resDoc = await this.prisma.group.findMany({
       where: {
         user_type_id: {
-          in: [3,4]
+          in: [3, 4]
         }
       },
       select: {
@@ -32452,6 +33645,7 @@ export class EventService {
   async doc8Create(payload: any, userId: any) {
     const {
       event_date,
+      event_doc_status_id,
       ref_document,
       longdo_dict,
       doc_8_input_ref_doc_at, // doc8 ตามเอกสารเลขที่
@@ -32519,7 +33713,7 @@ export class EventService {
         event_doc_status: {
           connect: {
             // id: 2
-            id: 1
+            id: event_doc_status_id || 1
           }
         },
         group: {
@@ -32605,7 +33799,7 @@ export class EventService {
           event_doc_status: {
             connect: {
               // id: 2
-              id: 1
+              id: event_doc_status_id || 1
             }
           },
           group: {
@@ -32634,10 +33828,10 @@ export class EventService {
       })
 
       // shipper multi create
-      const shipperIdList : number[] = shipperArr.flatMap((gasShipper: any) => gasShipper.shipper).filter(Number)
+      const shipperIdList: number[] = shipperArr.flatMap((gasShipper: any) => gasShipper.shipper).filter(Number)
       const uniqueShipperIdSet: Set<number> = new Set(shipperIdList)
       const uniqueShipperIdList: number[] = Array.from(uniqueShipperIdSet)
-      
+
       const groupList = await this.prisma.group.findMany({
         where: {
           id: {
@@ -32651,7 +33845,7 @@ export class EventService {
       })
       for (let iShipper = 0; iShipper < (shipperArr || []).length; iShipper++) {
         for (let i_ = 0; i_ < shipperArr[iShipper]?.shipper.length; i_++) {
-          const shipperUserTypeId = groupList.find(group => group.id == shipperArr[iShipper]?.shipper[i_])?.user_type_id
+          const shipperUserTypeId = groupList.find((group) => group.id == shipperArr[iShipper]?.shipper[i_])?.user_type_id
           //
           const shipperCreate = {
             seq_doc8_shipper: shipperArr?.[iShipper]?.seq_doc8_shipper || null,
@@ -32665,7 +33859,7 @@ export class EventService {
             event_doc_status: {
               connect: {
                 // id: 2
-                id: 1
+                id: event_doc_status_id || 1
               }
             },
             group: {
@@ -32730,7 +33924,7 @@ export class EventService {
               event_doc_status: {
                 connect: {
                   // id: 2
-                  id: 1
+                  id: event_doc_status_id || 1
                 }
               },
               group: {
@@ -32845,6 +34039,7 @@ export class EventService {
   async doc8Edit(id: any, payload: any, userId: any) {
     const {
       event_date,
+      event_doc_status_id,
       ref_document,
       longdo_dict,
       doc_8_input_ref_doc_at, // doc8 ตามเอกสารเลขที่
@@ -32965,6 +34160,7 @@ export class EventService {
       const contractCodeCount = await prisma.event_document_ofo.count({
         where: {
           event_runnumber_ofo_id: getEventDocument?.event_runnumber_ofo?.id,
+          event_doc_master_id: 8,
           document_code: {
             not: null
           }
@@ -32978,7 +34174,7 @@ export class EventService {
         longdo_dict: longdo_dict || null,
         doc_8_input_ref_doc_at: doc_8_input_ref_doc_at || null,
 
-        event_doc_status_id: 2,
+        event_doc_status_id: event_doc_status_id || 2,
 
         // doc_8_input_date: (doc_8_input_date && getTodayNowAdd7(doc_8_input_date).toDate()) || null,
         // doc_8_input_time: doc_8_input_time || null,
@@ -33021,10 +34217,10 @@ export class EventService {
       //   })
       // }
 
-      const shipperIdList : number[] = shipperArr.flatMap((gasShipper: any) => gasShipper.shipper).filter(Number)
+      const shipperIdList: number[] = shipperArr.flatMap((gasShipper: any) => gasShipper.shipper).filter(Number)
       const uniqueShipperIdSet: Set<number> = new Set(shipperIdList)
       const uniqueShipperIdList: number[] = Array.from(uniqueShipperIdSet)
-      
+
       const groupList = await this.prisma.group.findMany({
         where: {
           id: {
@@ -33088,7 +34284,7 @@ export class EventService {
           }
         }
       })
-     
+
       let oldDraftShipperId = []
       let newDataShipperId = []
       for (let iShipper = 0; iShipper < (shipperArr || []).length; iShipper++) {
@@ -33105,7 +34301,7 @@ export class EventService {
               // edit ปกติ ไม่ทำอะไร
             }
           } else {
-            const shipperUserTypeId = groupList.find(group => group.id == shipperArr?.[iShipper]?.shipper?.[i_])?.user_type_id
+            const shipperUserTypeId = groupList.find((group) => group.id == shipperArr?.[iShipper]?.shipper?.[i_])?.user_type_id
             // new
             const shipperNew = {
               seq_doc8_shipper: shipperArr?.[iShipper]?.seq_doc8_shipper,
@@ -33117,7 +34313,7 @@ export class EventService {
               },
               event_doc_status: {
                 connect: {
-                  id: 2
+                  id: event_doc_status_id || 2
                 }
               },
               group: {
@@ -33161,15 +34357,16 @@ export class EventService {
       console.log('oldDraftShipperId : ', oldDraftShipperId)
       console.log('newDataShipperId : ', newDataShipperId)
       for (let isp = 0; isp < oldDraftShipperId.length; isp++) {
-        prisma.event_document_ofo && await prisma.event_document_ofo?.updateMany({
-          where: {
-            id: oldDraftShipperId?.[isp]?.id
-          },
-          data: {
-            event_doc_status_id: 2,
-            document_code: contractCodeCount + (isp + 1)
-          }
-        })
+        prisma.event_document_ofo &&
+          (await prisma.event_document_ofo?.updateMany({
+            where: {
+              id: oldDraftShipperId?.[isp]?.id
+            },
+            data: {
+              event_doc_status_id: 2,
+              document_code: contractCodeCount + (isp + 1)
+            }
+          }))
       }
 
       for (let inew = 0; inew < newDataShipperId.length; inew++) {
@@ -33198,7 +34395,7 @@ export class EventService {
           })
         }
 
-        const shipperUserTypeId = groupList.find(group => group.id == groupId)?.user_type_id
+        const shipperUserTypeId = groupList.find((group) => group.id == groupId)?.user_type_id
         await prisma.event_document_ofo_action.create({
           data: {
             event_document_ofo: {
@@ -33208,7 +34405,7 @@ export class EventService {
             },
             event_doc_status: {
               connect: {
-                id: 2
+                id: event_doc_status_id || 2
               }
             },
             group: {
@@ -33460,7 +34657,9 @@ export class EventService {
       }
     })
 
+    if(event_doc_status_id != 1){
     await this.sendEmailCondition(result?.emailUse, findOnce, payload, 8, userId)
+    }
 
     return findOnce
   }
@@ -33503,7 +34702,7 @@ export class EventService {
     const groupId = group?.id
 
     const result =
-      (userTypeId === 3 || userTypeId === 4)
+      userTypeId === 3 || userTypeId === 4
         ? await this.prisma.event_document_ofo.findFirst({
             where: {
               event_runnumber_ofo_id: Number(id),
@@ -33635,7 +34834,7 @@ export class EventService {
                     },
                     where: {
                       user_type_id: {
-                        in: [3,4]
+                        in: [3, 4]
                       },
                       event_doc_master_id: 8
                     }
@@ -33964,6 +35163,7 @@ export class EventService {
         group: true,
         group_id: true,
         doc_8_input_date: true,
+        document_code: true,
         event_runnumber_ofo: {
           include: {
             event_doc_ofo_type: true,
@@ -33979,7 +35179,7 @@ export class EventService {
         account_manage: {
           some: {
             user_type_id: {
-              in: [3,4]
+              in: [3, 4]
             },
             account_role: {
               some: {
@@ -34025,6 +35225,11 @@ export class EventService {
       const emailNotificationData = await emailNotificationDAM(this.prisma, 44) // emailNotificationData?.subject subject: emailNotificationData?.subject || "", detail: emailNotificationData?.detail || "",
       const tsoMail = await emailGetpermissionEmailTSO(this.prisma, 1013) // menus_id event 105 | (doc 1 2 3) Off-spec Gas 107 | (doc 3.9 4 5 6) Emergency/Difficult Day 106 | (doc 7 8) OFO 1013
 
+      const fileNameEventNumber = docId?.event_runnumber_ofo?.event_nember?.replaceAll('OFO', 'OFO2')?.replaceAll('IF', 'IF2') || 'ofo_document';
+      const fileName = docId?.document_code ? 
+        `${fileNameEventNumber}-${docId?.document_code?.toString()?.padStart(2, '0') || ''}-${docId?.group?.name || ''}.pdf` :
+        `${fileNameEventNumber}.pdf`;
+
       const originalData = {
         cc: null,
         header: header,
@@ -34043,7 +35248,8 @@ export class EventService {
           </ul>
         </div>
         `,
-        filename: 'emergency_difficult_day_document.pdf',
+        // filename: 'emergency_difficult_day_document.pdf',
+        filename: fileName,
         contentType: 'application/pdf'
       }
       await sendEmailProviderCustomDocs(originalData)
@@ -34052,28 +35258,27 @@ export class EventService {
     return findOnce
   }
 
-  async doc8findDoc7(payload:any, userId:any){
-
+  async doc8findDoc7(payload: any, userId: any) {
     const doc7Shipper = await this.prisma.event_document_ofo.findFirst({
-    where:{
-      event_doc_master_id: 7,
-      group_id: payload?.groupId,
-      event_runnumber_ofo_id: payload?.event_runnumber_ofo_id,
-    },
-    orderBy:{
-      seq: "desc",
-    },
-    select:{
-      document_code: true,
-      group: true,
-      event_runnumber_ofo: true,
-    }
-  })
+      where: {
+        event_doc_master_id: 7,
+        group_id: payload?.groupId,
+        event_runnumber_ofo_id: payload?.event_runnumber_ofo_id
+      },
+      orderBy: {
+        seq: 'desc'
+      },
+      select: {
+        document_code: true,
+        group: true,
+        event_runnumber_ofo: true
+      }
+    })
 
     return doc7Shipper
   }
 
-  async doc8PDF(id: any, userId: any, res: any, shipperIds?: any, buff?: any) {
+  async doc8PDF(id: any, userId: any, res: any, shipperIds?: any, buff?: any, previewDocument?: any) {
     const logoImage = `data:image/png;base64,${logoPtt}`
     const logoUsed = `data:image/png;base64,${used}`
     const logoNotUsed = `data:image/png;base64,${notUsed}`
@@ -34102,10 +35307,10 @@ export class EventService {
         }
       }
     })
-    const userTypeId = group?.user_type?.id
+    const userTypeId = previewDocument ? 3 : group?.user_type?.id
     const groupId = group?.id
     if (userTypeId === 3 || userTypeId === 4) {
-      const findRunnumber = await this.prisma.event_runnumber_ofo?.findFirst({
+      const findRunnumber = previewDocument?.event_runnumber_ofo ?? (await this.prisma.event_runnumber_ofo?.findFirst({
         where: {
           event_document_ofo: {
             some: {
@@ -34113,10 +35318,10 @@ export class EventService {
             }
           }
         }
-      })
-      const rdoc1Find = await this.doc8Find(findRunnumber?.id, userId, null, shipperIds)
+      }))
+      const rdoc1Find = previewDocument ?? (await this.doc8Find(findRunnumber?.id, userId, null, shipperIds))
 
-      const document_code_doc8 = `${findRunnumber?.event_nember}/${rdoc1Find?.document_code || ''}-${group?.name}`
+      const document_code_doc8 = `${findRunnumber?.event_nember?.replaceAll('OFO', 'OFO2')?.replaceAll('IF', 'IF2')}-${rdoc1Find?.document_code ? `${rdoc1Find?.document_code.toString().padStart(2, '0')}-${group?.name}` : 'Auto Gen'}`
 
       const event_document_action = rdoc1Find?.event_document_ofo_action
 
@@ -34125,7 +35330,7 @@ export class EventService {
 
       // const toCompany = toAction?.group?.company_name || ''
       const userType_ = toAction?.group?.user_type_id // (userType_ === 3 ? ' Shipper' : "")
-      const toCompany = (toAction?.group?.name && toAction?.group?.name + (userType_ === 3 ? ' Shipper' : "")) || ''
+      const toCompany = (toAction?.group?.name && toAction?.group?.name + (userType_ === 3 ? ' Shipper' : '')) || ''
       const toDate = dayjs(toAction?.create_date).locale('th')
       const toSignature = (toAction?.event_doc_status_id !== 1 && toAction?.event_doc_status_id !== 2 && toAction?.create_by_account?.signature_base_64) || '' //
 
@@ -34143,23 +35348,27 @@ export class EventService {
       const event_doc_ofo_type_id = rdoc1Find?.event_runnumber_ofo?.event_doc_ofo_type_id //` น. จึงขอแจ้งสิ้นสุดคำสั่งเพิ่ม/ลดปริมาณก๊าซ (${rdoc1Find?.event_runnumber_ofo?.event_doc_ofo_type_id === 1 ? 'Operation Flow Order' : 'Instructed Flow Order'}) ในเอกสารดังกล่าว และให้ผู้ใช้บริการรับ-ส่งก๊าซได้ตามปกติ`
       // `อ้างอิงคำสั่งเพิ่ม/ลดปริมาณก๊าซ (${rdoc1Find?.event_runnumber_ofo?.event_doc_ofo_type_id === 1 ? 'Operation Flow Order' : 'Instructed Flow Order'}) ตามเอกสารเลขที่ `,
 
-      const doc7Shipper = await this.prisma.event_document_ofo.findFirst({
-        where:{
+      const doc7Shipper = previewDocument
+        ? previewDocument?.ref_document_code != null
+          ? {document_code: previewDocument.ref_document_code}
+          : null
+        : await this.prisma.event_document_ofo.findFirst({
+        where: {
           event_doc_master_id: 7,
           group_id: group?.id,
-          event_runnumber_ofo_id: rdoc1Find?.event_runnumber_ofo?.id,
+          event_runnumber_ofo_id: rdoc1Find?.event_runnumber_ofo?.id
         },
-        orderBy:{
-          seq: "desc",
+        orderBy: {
+          seq: 'desc'
         },
-        select:{
+        select: {
           document_code: true
         }
       })
 
-      const document_code_doc7 = `${findRunnumber?.event_nember}/${doc7Shipper?.document_code || ''}-${group?.name}`
+      const document_code_doc7 = `${findRunnumber?.event_nember?.replaceAll('OFO', 'OFO1')?.replaceAll('IF', 'IF1')}-${doc7Shipper?.document_code ? `${doc7Shipper?.document_code.toString().padStart(2, '0')}-${group?.name}` : 'Auto Gen'}`  //อ้างอิงเอกสารเลขที่ // https://app.clickup.com/t/9018502823/86ev5f75x
 
-      const input_ref_doc_at = document_code_doc7 //อ้างอิงเอกสารเลขที่ // https://app.clickup.com/t/9018502823/86ev5f75x
+      const input_ref_doc_at = doc7Shipper ? document_code_doc7 : document_code_doc8
       // const input_ref_doc_at = rdoc1Find?.doc_8_input_ref_doc_at //อ้างอิงเอกสารเลขที่
       const input_event_date = rdoc1Find?.doc_8_input_date && `${dayjs(rdoc1Find?.doc_8_input_date).locale('th').format('DD')} ${dayjs(rdoc1Find?.doc_8_input_date).locale('th').format('MMM')} ${dayjs(rdoc1Find?.doc_8_input_date).locale('th').format('BBBB')}` //ช่วงเวลาของเหตุการณ์ วันที่
       const input_event_time = rdoc1Find?.doc_8_input_time //ช่วงเวลาของเหตุการณ์ เวลา
@@ -34197,7 +35406,7 @@ export class EventService {
                     alignment: 'right'
                   },
                   {
-                    text: `วันเดือนปีเอกสาร: ……${event_runnumber.format('DD')}…/……${event_runnumber.format('MMM')}……${event_runnumber.format('BBBB')}…………`,
+                    text: `วันเดือนปีเอกสาร: ……${event_runnumber.format('DD')}…/…${event_runnumber.format('MMM')}…/…${event_runnumber.format('BBBB')}…………`,
                     fontSize: 12,
                     alignment: 'right'
                   }
@@ -34389,120 +35598,27 @@ export class EventService {
               body: [
                 [
                   {
-                    stack: [
-                      // https://app.clickup.com/t/86eugkjfb
-                      fromSignature
-                        ? {
-                            columns: [
-                              {
-                                text: 'แจ้งโดย ',
-                                width: 'auto',
-                                alignment: 'right'
-                              },
-                              {
-                                image: fromSignature, // base64 หรือ path
-                                width: 50,
-                                alignment: 'center'
-                              },
-                              {
-                                text: '',
-                                width: 'auto',
-                                alignment: 'left'
-                              }
-                            ],
-                            columnGap: 15, // ระยะห่างระหว่างวงเล็บกับภาพ
-                            margin: [0, 2, 0, 5] // ปรับระยะรอบภาพ
-                          }
-                        : {
-                            text: `แจ้งโดย `
-                          },
-                      {
-                        text: fromFullname ? `( ${fromFullname} )` : `(                                   )`
-                      },
-
-                      // { text: `แจ้งโดย ${fromFullname}` },
-                      // fromSignature
-                      //   ? {
-                      //       columns: [
-                      //         {
-                      //           text: '(',
-                      //           width: 'auto',
-                      //           alignment: 'right',
-                      //         },
-                      //         {
-                      //           image: fromSignature, // base64 หรือ path
-                      //           width: 50,
-                      //           alignment: 'center',
-                      //         },
-                      //         { text: ')', width: 'auto', alignment: 'left' },
-                      //       ],
-                      //       columnGap: 15, // ระยะห่างระหว่างวงเล็บกับภาพ
-                      //       margin: [0, 2, 0, 5], // ปรับระยะรอบภาพ
-                      //     }
-                      //   : { text: `(                                   )` },
-                      {
-                        text: `หน่วยงาน ${fromCompany} (ผู้ให้บริการ)`
-                      },
-                      {
-                        text: `เวลา : ${fromDate.format('HH:mm')} น. วันที่/เดือน/ปี: ${fromDate.format('DD')} / ${fromDate.format('MM')} / ${fromDate.format('BB')}`
-                      }
-                    ],
+                    stack: this.pdfSignBlock({
+                      label: 'แจ้งโดย',
+                      signature: fromSignature,
+                      name: fromFullname,
+                      company: fromCompany,
+                      role: 'ผู้ให้บริการ',
+                      timeText: fromDate.format('HH:mm'),
+                      dateText: `${fromDate.format('DD')} / ${fromDate.format('MM')} / ${fromDate.format('BBBB')}`
+                    }),
                     margin: [5, 5, 5, 5]
                   },
                   {
-                    stack: [
-                      toSignature && toFullname
-                        ? {
-                            columns: [
-                              {
-                                text: 'รับทราบโดย',
-                                width: 'auto',
-                                alignment: 'right'
-                              },
-                              {
-                                image: toSignature, // base64 หรือ path
-                                width: 50,
-                                alignment: 'center'
-                              },
-                              {
-                                text: '',
-                                width: 'auto',
-                                alignment: 'left'
-                              }
-                            ],
-                            columnGap: 5, // ระยะห่างระหว่างวงเล็บกับภาพ
-                            margin: [0, 2, 0, 5] // ปรับระยะรอบภาพ
-                          }
-                        : {
-                            text: `รับทราบโดย`
-                          },
-                      {
-                        text: toFullname ? `( ${toFullname} )` : `(                                   )`
-                      },
-
-                      // { text: `รับทราบโดย${toFullname}` },
-                      // toSignature && toFullname
-                      //   ? {
-                      //       columns: [
-                      //         { text: '(', width: 'auto', alignment: 'right' },
-                      //         {
-                      //           image: toSignature, // base64 หรือ path
-                      //           width: 50,
-                      //           alignment: 'center',
-                      //         },
-                      //         { text: ')', width: 'auto', alignment: 'left' },
-                      //       ],
-                      //       columnGap: 5, // ระยะห่างระหว่างวงเล็บกับภาพ
-                      //       margin: [0, 2, 0, 5], // ปรับระยะรอบภาพ
-                      //     }
-                      //   : { text: `(                                   )` },
-                      {
-                        text: `หน่วยงาน ${(toFullname && toCompany) || '________________'} (ผู้ใช้บริการ/คู่สัญญาของผู้ใช้บริการ)`
-                      },
-                      {
-                        text: `เวลา : ${(toFullname && toDate.format('HH:mm')) || '___'} น. วันที่/เดือน/ปี: ${(toFullname && toDate.format('DD')) || '___'} / ${(toFullname && toDate.format('MM')) || '___'} / ${(toFullname && toDate.format('BB')) || '___'}`
-                      }
-                    ],
+                    stack: this.pdfSignBlock({
+                      label: 'รับทราบโดย',
+                      signature: toSignature && toFullname ? toSignature : '',
+                      name: toFullname,
+                      company: toFullname ? toCompany : '',
+                      role: 'ผู้ใช้บริการ/คู่สัญญาของผู้ใช้บริการ',
+                      timeText: toFullname ? toDate.format('HH:mm') : '___',
+                      dateText: toFullname ? `${toDate.format('DD')} / ${toDate.format('MM')} / ${toDate.format('BBBB')}` : '___ / ___ / ___'
+                    }),
                     margin: [5, 5, 5, 5]
                   }
                 ]
@@ -34539,10 +35655,14 @@ export class EventService {
           })
         })
       } else {
+        const fileNameEventNumber = event_nember || 'ofo_document';
+        const fileName = rdoc1Find?.document_code ? 
+          `${fileNameEventNumber}-${rdoc1Find?.document_code?.toString()?.padStart(2, '0') || ''}-${group?.name}.pdf` :
+          `${fileNameEventNumber}.pdf`;
         const pdfDocGenerator = pdfMake.createPdf(docDefinition)
         pdfDocGenerator.getBuffer((buffer) => {
           res.setHeader('Content-Type', 'application/pdf')
-          res.setHeader('Content-Disposition', `attachment; filename=offspec_${id}.pdf`)
+          res.setHeader('Content-Disposition', `attachment; filename=${fileName}`)
           res.end(buffer)
         })
       }
@@ -34592,9 +35712,9 @@ export class EventService {
         })
         const rdoc1Find = await this.doc8Find(findRunnumber?.id, userId, null, group_id)
 
-        const document_code_doc8 = `${findRunnumber?.event_nember}/${rdoc1Find?.document_code || ''}-${groups?.name}`
+        const document_code_doc8 = `${findRunnumber?.event_nember?.replaceAll('OFO', 'OFO2')?.replaceAll('IF', 'IF2')}-${rdoc1Find?.document_code?.toString()?.padStart(2, '0') || '……'}-${groups?.name}`
 
-        // 
+        //
 
         const event_document_action = rdoc1Find?.event_document_ofo_action
         const toAction = event_document_action?.find(
@@ -34605,7 +35725,7 @@ export class EventService {
 
         // const toCompany = toAction?.group?.company_name || ''
         const userType_ = toAction?.group?.user_type_id // (userType_ === 3 ? ' Shipper' : "")
-        const toCompany = (toAction?.group?.name && toAction?.group?.name + (userType_ === 3 ? ' Shipper' : "")) || ''
+        const toCompany = (toAction?.group?.name && toAction?.group?.name + (userType_ === 3 ? ' Shipper' : '')) || ''
         const toDate = dayjs(toAction?.create_date).locale('th')
         const toSignature = (toAction?.event_doc_status_id !== 1 && toAction?.event_doc_status_id !== 2 && toAction?.create_by_account?.signature_base_64) || '' //
 
@@ -34623,28 +35743,24 @@ export class EventService {
         const event_doc_ofo_type_id = rdoc1Find?.event_runnumber_ofo?.event_doc_ofo_type_id //` น. จึงขอแจ้งสิ้นสุดคำสั่งเพิ่ม/ลดปริมาณก๊าซ (${rdoc1Find?.event_runnumber_ofo?.event_doc_ofo_type_id === 1 ? 'Operation Flow Order' : 'Instructed Flow Order'}) ในเอกสารดังกล่าว และให้ผู้ใช้บริการรับ-ส่งก๊าซได้ตามปกติ`
         // `อ้างอิงคำสั่งเพิ่ม/ลดปริมาณก๊าซ (${rdoc1Find?.event_runnumber_ofo?.event_doc_ofo_type_id === 1 ? 'Operation Flow Order' : 'Instructed Flow Order'}) ตามเอกสารเลขที่ `,
 
-
-
         const doc7Shipper = await this.prisma.event_document_ofo.findFirst({
-          where:{
+          where: {
             event_doc_master_id: 7,
             group_id: groups?.id,
-            event_runnumber_ofo_id: rdoc1Find?.event_runnumber_ofo?.id,
+            event_runnumber_ofo_id: rdoc1Find?.event_runnumber_ofo?.id
           },
-          orderBy:{
-            seq: "desc",
+          orderBy: {
+            seq: 'desc'
           },
-          select:{
+          select: {
             document_code: true
           }
         })
 
-        const document_code_doc7 = `${findRunnumber?.event_nember}/${doc7Shipper?.document_code || ''}-${groups?.name}`
+        const document_code_doc7 = `${findRunnumber?.event_nember?.replaceAll('OFO', 'OFO1')?.replaceAll('IF', 'IF1')}-${doc7Shipper?.document_code?.toString()?.padStart(2, '0') || '……'}-${groups?.name}` //อ้างอิงเอกสารเลขที่ // https://app.clickup.com/t/9018502823/86ev5f75x
 
-        const input_ref_doc_at = document_code_doc7 //อ้างอิงเอกสารเลขที่ // https://app.clickup.com/t/9018502823/86ev5f75x
+        const input_ref_doc_at = doc7Shipper ? document_code_doc7 : document_code_doc8
         // const input_ref_doc_at = rdoc1Find?.doc_8_input_ref_doc_at //อ้างอิงเอกสารเลขที่
-
-
 
         const input_event_date = rdoc1Find?.doc_8_input_date && `${dayjs(rdoc1Find?.doc_8_input_date).locale('th').format('DD')} ${dayjs(rdoc1Find?.doc_8_input_date).locale('th').format('MMM')} ${dayjs(rdoc1Find?.doc_8_input_date).locale('th').format('BBBB')}` //ช่วงเวลาของเหตุการณ์ วันที่
         const input_event_time = rdoc1Find?.doc_8_input_time //ช่วงเวลาของเหตุการณ์ เวลา
@@ -34682,7 +35798,7 @@ export class EventService {
                       alignment: 'right'
                     },
                     {
-                      text: `วันเดือนปีเอกสาร: ……${event_runnumber.format('DD')}…/……${event_runnumber.format('MMM')}……${event_runnumber.format('BBBB')}…………`,
+                      text: `วันเดือนปีเอกสาร: ……${event_runnumber.format('DD')}…/…${event_runnumber.format('MMM')}…/…${event_runnumber.format('BBBB')}…………`,
                       fontSize: 12,
                       alignment: 'right'
                     }
@@ -34874,120 +35990,27 @@ export class EventService {
                 body: [
                   [
                     {
-                      stack: [
-                        // https://app.clickup.com/t/86eugkjfb
-                        fromSignature
-                          ? {
-                              columns: [
-                                {
-                                  text: 'แจ้งโดย ',
-                                  width: 'auto',
-                                  alignment: 'right'
-                                },
-                                {
-                                  image: fromSignature, // base64 หรือ path
-                                  width: 50,
-                                  alignment: 'center'
-                                },
-                                {
-                                  text: '',
-                                  width: 'auto',
-                                  alignment: 'left'
-                                }
-                              ],
-                              columnGap: 15, // ระยะห่างระหว่างวงเล็บกับภาพ
-                              margin: [0, 2, 0, 5] // ปรับระยะรอบภาพ
-                            }
-                          : {
-                              text: `แจ้งโดย `
-                            },
-                        {
-                          text: fromFullname ? `( ${fromFullname} )` : `(                                   )`
-                        },
-
-                        // { text: `แจ้งโดย ${fromFullname}` },
-                        // fromSignature
-                        //   ? {
-                        //       columns: [
-                        //         {
-                        //           text: '(',
-                        //           width: 'auto',
-                        //           alignment: 'right',
-                        //         },
-                        //         {
-                        //           image: fromSignature, // base64 หรือ path
-                        //           width: 50,
-                        //           alignment: 'center',
-                        //         },
-                        //         { text: ')', width: 'auto', alignment: 'left' },
-                        //       ],
-                        //       columnGap: 15, // ระยะห่างระหว่างวงเล็บกับภาพ
-                        //       margin: [0, 2, 0, 5], // ปรับระยะรอบภาพ
-                        //     }
-                        //   : { text: `(                                   )` },
-                        {
-                          text: `หน่วยงาน ${fromCompany} (ผู้ให้บริการ)`
-                        },
-                        {
-                          text: `เวลา : ${fromDate.format('HH:mm')} น. วันที่/เดือน/ปี: ${fromDate.format('DD')} / ${fromDate.format('MM')} / ${fromDate.format('BB')}`
-                        }
-                      ],
+                      stack: this.pdfSignBlock({
+                        label: 'แจ้งโดย',
+                        signature: fromSignature,
+                        name: fromFullname,
+                        company: fromCompany,
+                        role: 'ผู้ให้บริการ',
+                        timeText: fromDate.format('HH:mm'),
+                        dateText: `${fromDate.format('DD')} / ${fromDate.format('MM')} / ${fromDate.format('BBBB')}`
+                      }),
                       margin: [5, 5, 5, 5]
                     },
                     {
-                      stack: [
-                        toSignature && toFullname
-                          ? {
-                              columns: [
-                                {
-                                  text: 'รับทราบโดย',
-                                  width: 'auto',
-                                  alignment: 'right'
-                                },
-                                {
-                                  image: toSignature, // base64 หรือ path
-                                  width: 50,
-                                  alignment: 'center'
-                                },
-                                {
-                                  text: '',
-                                  width: 'auto',
-                                  alignment: 'left'
-                                }
-                              ],
-                              columnGap: 5, // ระยะห่างระหว่างวงเล็บกับภาพ
-                              margin: [0, 2, 0, 5] // ปรับระยะรอบภาพ
-                            }
-                          : {
-                              text: `รับทราบโดย`
-                            },
-                        {
-                          text: toFullname ? `( ${toFullname} )` : `(                                   )`
-                        },
-
-                        // { text: `รับทราบโดย${toFullname}` },
-                        // toSignature && toFullname
-                        //   ? {
-                        //       columns: [
-                        //         { text: '(', width: 'auto', alignment: 'right' },
-                        //         {
-                        //           image: toSignature, // base64 หรือ path
-                        //           width: 50,
-                        //           alignment: 'center',
-                        //         },
-                        //         { text: ')', width: 'auto', alignment: 'left' },
-                        //       ],
-                        //       columnGap: 5, // ระยะห่างระหว่างวงเล็บกับภาพ
-                        //       margin: [0, 2, 0, 5], // ปรับระยะรอบภาพ
-                        //     }
-                        //   : { text: `(                                   )` },
-                        {
-                          text: `หน่วยงาน ${(toFullname && toCompany) || '________________'} (ผู้ใช้บริการ/คู่สัญญาของผู้ใช้บริการ)`
-                        },
-                        {
-                          text: `เวลา : ${(toFullname && toDate.format('HH:mm')) || '___'} น. วันที่/เดือน/ปี: ${(toFullname && toDate.format('DD')) || '___'} / ${(toFullname && toDate.format('MM')) || '___'} / ${(toFullname && toDate.format('BB')) || '___'}`
-                        }
-                      ],
+                      stack: this.pdfSignBlock({
+                        label: 'รับทราบโดย',
+                        signature: toSignature && toFullname ? toSignature : '',
+                        name: toFullname,
+                        company: toFullname ? toCompany : '',
+                        role: 'ผู้ใช้บริการ/คู่สัญญาของผู้ใช้บริการ',
+                        timeText: toFullname ? toDate.format('HH:mm') : '___',
+                        dateText: toFullname ? `${toDate.format('DD')} / ${toDate.format('MM')} / ${toDate.format('BBBB')}` : '___ / ___ / ___'
+                      }),
                       margin: [5, 5, 5, 5]
                     }
                   ]
@@ -35017,9 +36040,14 @@ export class EventService {
         }
 
         const buffer = await this.getPdfBuffer(docDefinition) // แปลงเป็น Buffer แบบ Node.js
+        const fileNameEventNumber = event_nember || 'ofo_document';
+        const fileName = rdoc1Find?.document_code ? 
+          `${fileNameEventNumber}-${rdoc1Find?.document_code?.toString()?.padStart(2, '0') || ''}-${groups?.name}.pdf` :
+          `${fileNameEventNumber}.pdf`;
 
         archive.append(buffer, {
-          name: `offspec_${group_name}.pdf`
+          // name: `offspec_${group_name}.pdf`
+          name: fileName
         })
       }
       if (buff) {

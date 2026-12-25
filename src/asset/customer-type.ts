@@ -10,6 +10,7 @@ import * as dayjs from 'dayjs'
 import * as utc from 'dayjs/plugin/utc'
 import * as timezone from 'dayjs/plugin/timezone'
 import {getTodayNowAdd7} from 'src/common/utils/date.util'
+import {autoEndRange, autoEndRowData, classifyAutoEndDate} from 'src/common/utils/auto-end-date.util'
 
 dayjs.extend(utc)
 dayjs.extend(timezone)
@@ -93,34 +94,8 @@ export class AssetCustomerTypeService {
       ...dataWithout
     } = payload
 
-    const ckseviden =
-      await this.prisma.customer_type.findFirst(
-        {
-          where: {
-            customer_Type_id_default:
-              dataWithout?.name,
-            entry_exit_id:
-              Number(
-                entry_exit_id
-              )
-          }
-        }
-      )
-
-    if (!!ckseviden) {
-      throw new HttpException(
-        {
-          status:
-            HttpStatus.BAD_REQUEST,
-          error:
-            'customer type id is already exist'
-        },
-        HttpStatus.BAD_REQUEST
-      )
-    }
-
-    const cks =
-      await this.prisma.customer_type.findFirst(
+    const sameKey =
+      await this.prisma.customer_type.findMany(
         {
           where: {
             name: dataWithout?.name,
@@ -131,8 +106,9 @@ export class AssetCustomerTypeService {
           }
         }
       )
-
-    if (!!cks) {
+    const range = autoEndRange(start_date, end_date)
+    const decision = classifyAutoEndDate(sameKey, range.start, range.end)
+    if (decision.action === 'overlap') {
       throw new HttpException(
         {
           status:
@@ -145,7 +121,14 @@ export class AssetCustomerTypeService {
     }
 
     const nominationPointCreate =
-      await this.prisma.customer_type.create(
+      await this.prisma.$transaction(async (tx) => {
+        if (decision.action === 'autoEnd') {
+          await tx.customer_type.updateMany({
+            where: {id: {in: decision.ids}},
+            data: autoEndRowData(range.start, userId)
+          })
+        }
+        return tx.customer_type.create(
         {
           data: {
             ...dataWithout,
@@ -185,6 +168,7 @@ export class AssetCustomerTypeService {
           }
         }
       )
+      })
     return nominationPointCreate
     // } catch (error) {
     //   if (error.code === 'P2002' && error.meta?.target.includes('name')) {

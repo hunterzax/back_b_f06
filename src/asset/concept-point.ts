@@ -11,7 +11,6 @@ import * as dayjs from 'dayjs'
 import * as utc from 'dayjs/plugin/utc'
 import * as timezone from 'dayjs/plugin/timezone'
 import {
-  checkStartEndBoom,
   getTodayEndAdd7,
   getTodayNowAdd7,
   getTodayStartAdd7,
@@ -22,6 +21,7 @@ import {parseToNumber} from 'src/common/utils/number.util'
 import * as _ from 'lodash'
 import { limitConceptPointHistoryPopulate, limitConceptPointHistoryRecord, queryShipperNominationFilePopulateForCal, queryShipperNominationFileWithRelationsForCal } from '@type/prisma.type'
 import { isMatch } from 'src/common/utils/allocation.util'
+import {autoEndRange, autoEndRowData, classifyAutoEndDate} from 'src/common/utils/auto-end-date.util'
 
 dayjs.extend(utc)
 dayjs.extend(timezone)
@@ -252,33 +252,10 @@ export class AssetConceptPointService {
         }
       )
 
-    let flagSE = false
+    const range = autoEndRange(start_date, end_date)
+    const decision = classifyAutoEndDate(checkSE, range.start, range.end)
 
-    if (checkSE.length > 0) {
-      for (
-        let i = 0;
-        i < checkSE.length;
-        i++
-      ) {
-        const isOverlap =
-          await checkStartEndBoom(
-            checkSE[i]
-              ?.start_date,
-            checkSE[i]
-              ?.end_date,
-            start_date,
-            end_date
-          )
-        if (isOverlap) {
-          flagSE = true
-          break
-        }
-      }
-    } else {
-      flagSE = false
-    }
-
-    if (flagSE) {
+    if (decision.action === 'overlap') {
       throw new HttpException(
         {
           status:
@@ -291,7 +268,14 @@ export class AssetConceptPointService {
     }
 
     const meteringPointCreate =
-      await this.prisma.concept_point.create(
+      await this.prisma.$transaction(async (tx) => {
+        if (decision.action === 'autoEnd') {
+          await tx.concept_point.updateMany({
+            where: {id: {in: decision.ids}},
+            data: autoEndRowData(range.start, userId)
+          })
+        }
+        return tx.concept_point.create(
         {
           data: {
             ...dataWithout,
@@ -330,6 +314,7 @@ export class AssetConceptPointService {
           }
         }
       )
+      })
     return meteringPointCreate
   }
 
@@ -362,33 +347,10 @@ export class AssetConceptPointService {
         }
       )
 
-    let flagSE = false
+    const range = autoEndRange(start_date, end_date)
+    const decision = classifyAutoEndDate(checkSE, range.start, range.end, Number(id))
 
-    if (checkSE.length > 0) {
-      for (
-        let i = 0;
-        i < checkSE.length;
-        i++
-      ) {
-        const isOverlap =
-          await checkStartEndBoom(
-            checkSE[i]
-              ?.start_date,
-            checkSE[i]
-              ?.end_date,
-            start_date,
-            end_date
-          )
-        if (isOverlap) {
-          flagSE = true
-          break
-        }
-      }
-    } else {
-      flagSE = false
-    }
-
-    if (flagSE) {
+    if (decision.action === 'overlap') {
       throw new HttpException(
         {
           status:
@@ -401,7 +363,14 @@ export class AssetConceptPointService {
     }
 
     const meteringPointCreate =
-      await this.prisma.concept_point.update(
+      await this.prisma.$transaction(async (tx) => {
+        if (decision.action === 'autoEnd') {
+          await tx.concept_point.updateMany({
+            where: {id: {in: decision.ids}},
+            data: autoEndRowData(range.start, userId)
+          })
+        }
+        return tx.concept_point.update(
         {
           where: {
             id: Number(id)
@@ -443,6 +412,7 @@ export class AssetConceptPointService {
           }
         }
       )
+      })
     return meteringPointCreate
   }
 

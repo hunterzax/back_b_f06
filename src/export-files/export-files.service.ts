@@ -1053,36 +1053,50 @@ export class ExportFilesService {
     response.send(excelBuffer)
   }
 
-  formatNumberTwoDecimalNom(number: any) {
-    if (isNaN(number)) return number
-
-    if (number == 0) {
-      return '0.00' // special case for zero
-    }
-
-    if (number == null || number == undefined) {
+  formatNumberTwoDecimalNom(value: any) {
+    if (value === null || value === undefined || value === '') {
       return ''
     }
-
-    const strNumber = String(number)
-    const [integerPart, decimalPart = ''] = strNumber.split('.')
-
-    let trimmedDecimal = decimalPart?.substring(0, 2) // ตัดแค่ 2 หลัก
-
-    if (trimmedDecimal.length === 1) {
-      trimmedDecimal = trimmedDecimal + '0'
-    } else if (trimmedDecimal.length === 2) {
-      trimmedDecimal = trimmedDecimal
-    } else if (trimmedDecimal.length === 0) {
-      trimmedDecimal = '00'
+  
+    const number = Number(String(value).replace(/,/g, ''))
+  
+    if (!Number.isFinite(number)) {
+      return value
     }
-
-    const formattedInteger = integerPart?.replace(/\B(?=(\d{3})+(?!\d))/g, ',') // ใส่ comma
-    if (formattedInteger === 'Infinity') {
-      return ''
-    }
-    return `${formattedInteger}.${trimmedDecimal}`
+  
+    return number.toLocaleString('en-US', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2
+    })
   }
+  // export const formatNumberTwoDecimalNom = (number: any) => {
+  //     if (isNaN(number)) return number;
+  
+  //     if (number == 0) {
+  //         return "0.00"; // special case for zero
+  //     }
+  
+  //     if (number == null || number == undefined) {
+  //         return "";
+  //     }
+  
+  //     const strNumber = String(number);
+  //     const [integerPart, decimalPart = ""] = strNumber.split(".");
+  
+  //     let trimmedDecimal = decimalPart?.substring(0, 2); // ตัดแค่ 2 หลัก
+  
+  //     if (trimmedDecimal.length === 1) {
+  //         trimmedDecimal = trimmedDecimal + "0";
+  //     } else if (trimmedDecimal.length === 2) {
+  //         trimmedDecimal = trimmedDecimal;
+  //     } else if (trimmedDecimal.length === 0) {
+  //         trimmedDecimal = "00";
+  //     }
+  
+  //     const formattedInteger = integerPart?.replace(/\B(?=(\d{3})+(?!\d))/g, ","); // ใส่ comma
+  
+  //     return `${formattedInteger}.${trimmedDecimal}`;
+  // };
 
   formatNumberFourDecimal(number: any) {
     if (isNaN(number)) return ''
@@ -14517,19 +14531,19 @@ export class ExportFilesService {
               result[key][i] = colorValition
             }
 
-            if (key === 'Acc Imbalance (Meter) (MMBTU).East' && nresData[i]?.['validation_accImb_east']) {
+            if (key === 'Acc. Imbalance (Meter) (MMBTU).East' && nresData[i]?.['validation_accImb_east']) {
               const colorValition = getValidationColorClass(nresData[i]?.['validation_accImb_east'])
               result[key][i] = colorValition
             }
-            if (key === 'Acc Imbalance (Meter) (MMBTU).West' && nresData[i]?.['validation_accImb_west']) {
+            if (key === 'Acc. Imbalance (Meter) (MMBTU).West' && nresData[i]?.['validation_accImb_west']) {
               const colorValition = getValidationColorClass(nresData[i]?.['validation_accImb_west'])
               result[key][i] = colorValition
             }
-            if (key === 'Acc Imbalance (Inventory) (MMBTU).East' && nresData[i]?.['validation_accImbInv_east']) {
+            if (key === 'Acc. Imbalance (Inventory) (MMBTU).East' && nresData[i]?.['validation_accImbInv_east']) {
               const colorValition = getValidationColorClass(nresData[i]?.['validation_accImbInv_east'])
               result[key][i] = colorValition
             }
-            if (key === 'Acc Imbalance (Inventory) (MMBTU).West' && nresData[i]?.['validation_accImbInv_west']) {
+            if (key === 'Acc. Imbalance (Inventory) (MMBTU).West' && nresData[i]?.['validation_accImbInv_west']) {
               const colorValition = getValidationColorClass(nresData[i]?.['validation_accImbInv_west'])
               result[key][i] = colorValition
             }
@@ -16444,6 +16458,8 @@ export class ExportFilesService {
               gas_day: item.gas_day,
               point_text: item.point || null,
               entry_exit: item.entry_exit_obj?.name || null,
+              zone: item.zone || null,
+              area: item.area || null,
 
               nomination_value: 0,
               system_allocation: 0,
@@ -16501,6 +16517,7 @@ export class ExportFilesService {
     }
     const diffData = diffDataFN(nresData, userType)
     const newNResData = diffData?.flatMap((e: any) => {
+      const meterValue = e.metering_value !== null && e.metering_value !== undefined ? this.formatNumberFourDecimal(e.metering_value) : '';
       //
       const rowData = e['data']?.map((r: any) => {
         const lengthSubmission = (r['allocation_management_comment'].length > 0 && r['allocation_management_comment'].map((allocation_management_comment: any) => `${allocation_management_comment?.remark}`).join(',')) || ''
@@ -16513,6 +16530,8 @@ export class ExportFilesService {
           ['Contract Code']: r['contract'] || '', // ""
           ['Nomination Point /Concept Point']: r['point'] || '',
           ['Entry / Exit']: r['entry_exit'] || '',
+          ['Zone']: r['zone'] || '',
+          ['Area']: r['area'] || '',
           ['Nominated Value (MMBTU/D)']: this.dcimal4(r['nominationValue']), // value ""
           ['System Allocation (MMBTU/D)']: this.dcimal4(r['systemAllocation']),
           ['Intraday System Allocation']: this.dcimal4(r['intradaySystem']),
@@ -16538,6 +16557,8 @@ export class ExportFilesService {
         ['Contract Code']: '', // ""
         ['Nomination Point /Concept Point']: e['point_text'] || '',
         ['Entry / Exit']: e['entry_exit'] || '',
+        ['Zone']: e['zone'] || '',
+        ['Area']: e['area'] || '',
         ['Nominated Value (MMBTU/D)']: this.formatNumberFourDecimal(e['nomination_value']), // ""
         ['System Allocation (MMBTU/D)']: this.formatNumberFourDecimal(e['system_allocation']),
         ['Intraday System Allocation']: this.formatNumberFourDecimal(e['intraday_system']),
@@ -16565,7 +16586,7 @@ export class ExportFilesService {
                 ? this.formatNumberFourDecimal(e.shipper_allocation_review)
                 : null
               : null,
-        ['Metering Value (MMBTU/D)']: e.metering_value !== null && e.metering_value !== undefined ? this.formatNumberFourDecimal(e.metering_value) : '',
+        ['Metering Value (MMBTU/D)']: meterValue,
         ['Review Code']: '', // ""
         ['Comment']: '', // ""
         ['tab']: 'green',
@@ -16574,9 +16595,18 @@ export class ExportFilesService {
       }
      
       if (userType === 3) {
-        return [...rowData]
+        return rowData?.filter((r: any) => r['Shipper Allocation Review (MMBTU/D)'] && r['Shipper Allocation Review (MMBTU/D)'] != meterValue) || [];
       } else {
-        return [...[setDataObjGreen], ...rowData]
+        if(setDataObjGreen['Shipper Allocation Review (MMBTU/D)'] && setDataObjGreen['Shipper Allocation Review (MMBTU/D)'] != meterValue){
+
+          return [
+            setDataObjGreen,
+            ...rowData?.filter((r: any) => r['Shipper Allocation Review (MMBTU/D)']) || []
+          ]
+        }
+        else{
+          return []
+        }
       }
     })
     const formateData = await newNResData.map((e: any) => {
@@ -16586,6 +16616,8 @@ export class ExportFilesService {
         ['Gas Day']: e['Gas Day'],
         ['Shipper Name']: e['Shipper Name'],
         ['Contract Code']: e['Contract Code'],
+        ['Zone']: e['Zone'] || '',
+        ['Area']: e['Area'] || '',
         ['Nomination Point /Concept Point']: e['Nomination Point /Concept Point'],
         ['Entry / Exit']: e['Entry / Exit'],
         ['Nominated Value (MMBTU/D)']: e['Nominated Value (MMBTU/D)'],
@@ -16621,6 +16653,8 @@ export class ExportFilesService {
       'Gas Day': '1573A1', // #1573A1
       'Shipper Name': '1573A1', // #1573A1
       'Contract Code': '1573A1', // #1573A1
+      'Zone': '1573A1', // #1573A1
+      'Area': '1573A1', // #1573A1
       'Nomination Point /Concept Point': '1573A1', // #1573A1
       'Entry / Exit': '1573A1', // #1573A1
       'Nominated Value (MMBTU/D)': '1573A1', // #1573A1
@@ -16655,6 +16689,7 @@ export class ExportFilesService {
     let meterData = []
     // meterNameSubValue
     console.log('Sheet2 formateData : ', formateData);
+    let greenTabOfThisData = null
     for (let i = 0; i < formateData.length; i++) {
       // if (formateData[i]?.['_meterName'].length > 0) {
       //   for (let iMeter = 0; iMeter < formateData[i]?.['_meterName'].length; iMeter++) {
@@ -16671,7 +16706,23 @@ export class ExportFilesService {
       // Metering Value (MMBTU/D)
       // tab === ""
 
-      if (formateData[i]?.['tab'] === "" && (formateData[i]?.["Shipper Allocation Review (MMBTU/D)"] !== formateData[i]?.["Metering Value (MMBTU/D)"])) {
+      if (formateData[i]?.['tab'] === ""){
+        let meterValue = ''
+        if(greenTabOfThisData){
+          meterValue = greenTabOfThisData["Metering Value (MMBTU/D)"]
+        }
+        else{
+          const backupGreenTab = diffData.find(e => e['point_text'] === formateData[i]?.['Nomination Point /Concept Point'] &&
+            ((e['gas_day'] ? getTodayNow(e['gas_day']).format('DD/MM/YYYY') : '') === formateData[i]?.['Gas Day'] &&
+            e['area'] === formateData[i]?.['Area']) &&
+            e['zone'] === formateData[i]?.['Zone']
+          )
+          if(backupGreenTab){
+            meterValue = backupGreenTab.metering_value !== null && backupGreenTab.metering_value !== undefined ? this.formatNumberFourDecimal(backupGreenTab.metering_value) : ''
+          }
+        }
+        // if(formateData[i]?.["Shipper Allocation Review (MMBTU/D)"] !== meterValue) {
+        if(greenTabOfThisData?.["Shipper Allocation Review (MMBTU/D)"] !== meterValue) {
         for (let iMeter = 0; iMeter < formateData[i]?.['_meterName'].length; iMeter++) {
           meterData.push({
             'Gas Day': formateData[i]?.['Gas Day'],
@@ -16680,6 +16731,10 @@ export class ExportFilesService {
             'Metering Value': this.formatNumberFourDecimalNomRound(formateData[i]?.['_meterNameSubValue'][iMeter]) // https://app.clickup.com/t/9018502823/86eve8q63
           })
         }
+        }
+      }
+      else if(formateData[i]?.['tab'] === 'green'){
+        greenTabOfThisData = formateData[i]
       }
     }
     // sheet 2
@@ -19284,6 +19339,7 @@ export class ExportFilesService {
   }
 
   async tariffChargeReportCommodityChargeB(response: Response, id: any, payload: any, userId: any) {
+    console.log('++');
     const {bodys, filter} = payload
     if (bodys?.tariff_type_charge_id !== 2) {
       throw new Error('Error tariff_type_charge_id.')
@@ -19293,20 +19349,11 @@ export class ExportFilesService {
     const month_year_charge = dataUse?.tariff_charge?.tariff?.month_year_charge
     const YYYYMM01 = getTodayNowAdd7(month_year_charge).format('YYYY-MM-01')
     const dayArrs = this.monthDateArray(YYYYMM01)
-    // ["Gas Day"]: e,
-    // ["Daily Allocated Exit Value (MMBTU)"]: findData?.totalNotRound || ""
-    // const resultsData = [...results, {
-    //   ["Gas Day"]: "total",
-    //   ["Daily Allocated Exit Value (MMBTU)"]: results?.filter((f: any) => f?.["Daily Allocated Exit Value (MMBTU)"] !== "")?.reduce(
-    //     (accumulator, currentValue) => accumulator + Number(currentValue?.["Daily Allocated Exit Value (MMBTU)"]),
-    //     0,
-    //   ).toFixed(3) || ""
-    // }]
+    
     const results = dayArrs?.map((e: any) => {
       const findData = dataUse?.data?.day?.find((f: any) => f?.gas_day === e) || null
       return {
         ['Gas Day']: dayjs(e).format('DD/MM/YYYY'),
-        // ["Daily Allocated Exit Value (MMBTU)"]: findData?.totalNotRound || ""
         ['Daily Allocated Exit Value (MMBTU)']: findData?.totalRoundRound || ''
       }
     })
@@ -19314,82 +19361,24 @@ export class ExportFilesService {
       ...results,
       {
         ['Gas Day']: 'total',
-        ['Daily Allocated Exit Value (MMBTU)']:
-          results
-            ?.filter((f: any) => f?.['Daily Allocated Exit Value (MMBTU)'] !== '')
-            ?.reduce((accumulator, currentValue) => accumulator + Number(currentValue?.['Daily Allocated Exit Value (MMBTU)']), 0)
-            .toFixed(3) || ''
+        ['Daily Allocated Exit Value (MMBTU)']: results
+          ?.filter(
+            (f: any) =>
+              f?.['Daily Allocated Exit Value (MMBTU)'] !== ''
+          )
+          ?.reduce(
+            (accumulator, currentValue) =>
+              accumulator +
+              Math.round(
+                Number(
+                  currentValue?.['Daily Allocated Exit Value (MMBTU)']
+                )
+              ),
+            0
+          )
       }
     ]
 
-    // const formateData = await resultsData.map((e: any) => {
-
-    //   let setData = {
-    //     ['Gas Day']: e['Gas Day'] || '',
-    //     ['Daily Allocated Exit Value (MMBTU)']: e['Daily Allocated Exit Value (MMBTU)'] || '',
-    //   };
-    //   let filteredData = Object.keys(setData).reduce((obj, key) => {
-    //     obj[key] = setData[key];
-    //     return obj;
-    //   }, {});
-
-    //   return filteredData;
-    // });
-
-    // // ---------------- manage table excel
-
-    // // sort header
-    // // const filterHeader = filter || [];
-    // const filterHeader = [
-    //   "Gas Day",
-    //   "Daily Allocated Exit Value (MMBTU)",
-    // ];
-
-    // // header color
-    // const headerColorMap = {
-    //   "Gas Day": '1573A1', // #1573A1
-    //   "Daily Allocated Exit Value (MMBTU)": '1573A1', // #1573A1
-    // };
-
-    // function generateCellHighlightMapMultiple(
-    //   keys: string[],
-    //   data: any[],
-    //   color: string,
-    // ): Record<string, Record<number, string>> {
-    //   const result: Record<string, Record<number, string>> = {};
-    //   for (const key of keys) {
-    //     result[key] = {};
-    //     for (let i = 0; i < data.length; i++) {
-    //       if (data.length - 1 === i) {
-    //         result[key][i] = "ffffdf"; // #ffffdf
-    //       }
-    //     }
-    //   }
-
-    //   return result;
-    // }
-
-    // const cellHighlightMap = generateCellHighlightMapMultiple(
-    //   filterHeader,
-    //   formateData,
-    //   'EAF5F8',
-    // );
-
-    // // addsection
-    // const result = this.filterNestedData(formateData, filterHeader);
-
-    // // เพิ่ม header
-
-    // return await this.exportDataToExcelWithMultiLevelHeaderNew(
-    //   result,
-    //   response,
-    //   'Commodity Charge B',
-    //   true,
-    //   headerColorMap,
-    //   cellHighlightMap,
-    // );
-
-    // Number(e['capacityMMBTUValue']?.trim()?.replace(/,/g, '')) || 0;
 
     const wb = new ExcelJS.Workbook()
     const ws = wb.addWorksheet('Report')
@@ -19488,7 +19477,13 @@ export class ExportFilesService {
         // NAME (Column B)
         ws.mergeCells(`B${index + startRow + 6}:G${index + startRow + 6}`)
         const nameCell = row.getCell(2)
-        nameCell.value = (rowData?.['Daily Allocated Exit Value (MMBTU)'] && Math.trunc(Number(rowData?.['Daily Allocated Exit Value (MMBTU)']))) || '-'
+        // nameCell.value = (rowData?.['Daily Allocated Exit Value (MMBTU)'] && Math.trunc(Number(rowData?.['Daily Allocated Exit Value (MMBTU)']))) || '-'
+        nameCell.value = rowData?.['Daily Allocated Exit Value (MMBTU)'] !== '' &&
+        rowData?.['Daily Allocated Exit Value (MMBTU)'] !== null &&
+        rowData?.['Daily Allocated Exit Value (MMBTU)'] !== undefined
+          ? Math.round(Number(rowData?.['Daily Allocated Exit Value (MMBTU)']))
+          : '-'
+
         // nameCell.numFmt = '#,##0.0000';
         nameCell.numFmt = '#,##0'
         nameCell.alignment = {

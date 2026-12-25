@@ -12,7 +12,6 @@ import * as timezone from 'dayjs/plugin/timezone'
 
 import * as isBetween from 'dayjs/plugin/isBetween' // นำเข้า plugin isBetween
 import {
-  checkStartEndBoom,
   getTodayEndAdd7,
   getTodayEndYYYYMMDDDfaultAdd7,
   getTodayNowAdd7,
@@ -21,6 +20,7 @@ import {
 } from 'src/common/utils/date.util'
 
 import axios from 'axios'
+import {autoEndRange, autoEndRowData, classifyAutoEndDate} from 'src/common/utils/auto-end-date.util'
 import {Prisma} from '@prisma/client'
 dayjs.extend(isBetween) // เปิดใช้งาน plugin isBetween
 dayjs.extend(utc)
@@ -670,7 +670,7 @@ export class ParameterNominationDeadlineService {
         ).toDate()
       : null // YYYY-MM-DD
     const checkSE =
-      await this.prisma.new_nomination_deadline.count(
+      await this.prisma.new_nomination_deadline.findMany(
         {
           where: {
             user_type_id:
@@ -728,7 +728,8 @@ export class ParameterNominationDeadlineService {
           }
         }
       )
-    const flagSE = checkSE > 0
+    const range = autoEndRange(startDate, endDate)
+    const decision = classifyAutoEndDate(checkSE, range.start, range.end)
 
     // let flagSE = false;
 
@@ -749,7 +750,7 @@ export class ParameterNominationDeadlineService {
     //   flagSE = false;
     // }
 
-    if (flagSE) {
+    if (decision.action === 'overlap') {
       throw new HttpException(
         {
           status:
@@ -794,7 +795,14 @@ export class ParameterNominationDeadlineService {
         )
       }
       const nominationDeadlineCreate =
-        await this.prisma.new_nomination_deadline.create(
+        await this.prisma.$transaction(async (tx) => {
+          if (decision.action === 'autoEnd') {
+            await tx.new_nomination_deadline.updateMany({
+              where: {id: {in: decision.ids}},
+              data: autoEndRowData(range.start, userId)
+            })
+          }
+          return tx.new_nomination_deadline.create(
           {
             data: {
               ...dataWithout,
@@ -856,6 +864,7 @@ export class ParameterNominationDeadlineService {
             }
           }
         )
+        })
       return nominationDeadlineCreate
     }
   }
@@ -890,7 +899,7 @@ export class ParameterNominationDeadlineService {
         ).toDate()
       : null // YYYY-MM-DD
     const checkSE =
-      await this.prisma.new_nomination_deadline.count(
+      await this.prisma.new_nomination_deadline.findMany(
         {
           where: {
             id: {
@@ -951,7 +960,8 @@ export class ParameterNominationDeadlineService {
           }
         }
       )
-    const flagSE = checkSE > 0
+    const range = autoEndRange(startDate, endDate)
+    const decision = classifyAutoEndDate(checkSE, range.start, range.end)
 
     // let flagSE = false;
 
@@ -972,7 +982,7 @@ export class ParameterNominationDeadlineService {
     //   flagSE = false;
     // }
 
-    if (flagSE) {
+    if (decision.action === 'overlap') {
       throw new HttpException(
         {
           status:
@@ -1020,7 +1030,14 @@ export class ParameterNominationDeadlineService {
       }
 
       const nominationDeadlineEdit =
-        await this.prisma.new_nomination_deadline.update(
+        await this.prisma.$transaction(async (tx) => {
+          if (decision.action === 'autoEnd') {
+            await tx.new_nomination_deadline.updateMany({
+              where: {id: {in: decision.ids}},
+              data: autoEndRowData(range.start, userId)
+            })
+          }
+          return tx.new_nomination_deadline.update(
           {
             where: {
               id: Number(id)
@@ -1085,6 +1102,7 @@ export class ParameterNominationDeadlineService {
             }
           }
         )
+        })
       return nominationDeadlineEdit
     }
   }

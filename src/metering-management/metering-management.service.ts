@@ -3061,7 +3061,7 @@ export class MeteringManagementService {
     const endCol = 27 // AA = index 26
     const targetRow = 4
     // const specialCols = ['A', 'B', 'D']
-    const specialCols = ['A', 'B', 'E']
+    const specialCols = ['A', 'B', 'C', 'E']
     const specialColor = 'B8CCE4'
     const defaultColor = '92D050'
     const boldRows = [2, 4]
@@ -5091,7 +5091,7 @@ export class MeteringManagementService {
           // https://app.clickup.com/t/9018502823/86eub6d16
           // DD/MM/YYYY HH:mm:ss
           const registerTime = dayjs(newData.data[i].REGISTER_TIMSTAMP?.value, 'DD/MM/YYYY HH:mm:ss')
-          newData.data[i].REGISTER_TIMSTAMP.value = registerTime.format('YYYY-MM-DDTHH:mm:ss.000+00:00') // แปลงเป็นแบบเดิมเพื่อให้ service meter ไม่ต้องแก้
+          newData.data[i].REGISTER_TIMSTAMP.value = registerTime.clone().subtract(7, 'hour').format('YYYY-MM-DDTHH:mm:ss.000+00:00') // แปลงเป็นแบบเดิมเพื่อให้ service meter ไม่ต้องแก้
           const ckRg = newDate7.isBefore(registerTime)
           if (ckRg) {
             throw new HttpException(

@@ -1,6 +1,5 @@
 generator client {
   provider        = "prisma-client-js"
-  previewFeatures = ["multiSchema"]
 }
 
 datasource db {
@@ -833,6 +832,8 @@ model account {
   listen_login_date DateTime?
   signature_base_64 String?
   profile_url       String?
+
+  token_date             DateTime?
 
   @@schema("public")
 }

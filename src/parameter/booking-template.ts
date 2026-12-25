@@ -12,11 +12,11 @@ import * as timezone from 'dayjs/plugin/timezone'
 
 import * as isBetween from 'dayjs/plugin/isBetween' // นำเข้า plugin isBetween
 import {
-  checkStartEndBoom,
   getTodayEndAdd7,
   getTodayNowAdd7,
   getTodayStartAdd7
 } from 'src/common/utils/date.util'
+import {autoEndRange, autoEndRowData, classifyAutoEndDate} from 'src/common/utils/auto-end-date.util'
 dayjs.extend(isBetween) // เปิดใช้งาน plugin isBetween
 dayjs.extend(utc)
 dayjs.extend(timezone)
@@ -178,8 +178,8 @@ export class ParameterBookingTemplateService {
         }
       )
 
-    const flagSE =
-      checkSE.length > 0
+    const range = autoEndRange(startDate, endDate)
+    const decision = classifyAutoEndDate(checkSE, range.start, range.end)
 
     // let flagSE = false;
 
@@ -200,7 +200,7 @@ export class ParameterBookingTemplateService {
     //   flagSE = false;
     // }
 
-    if (flagSE) {
+    if (decision.action === 'overlap') {
       throw new HttpException(
         {
           status:
@@ -212,7 +212,14 @@ export class ParameterBookingTemplateService {
       )
     } else {
       const bookingTemplateCreate =
-        await this.prisma.booking_template.create(
+        await this.prisma.$transaction(async (tx) => {
+          if (decision.action === 'autoEnd') {
+            await tx.booking_template.updateMany({
+              where: {id: {in: decision.ids}},
+              data: autoEndRowData(range.start, userId)
+            })
+          }
+          return tx.booking_template.create(
           {
             data: {
               ...dataWithout,
@@ -252,6 +259,7 @@ export class ParameterBookingTemplateService {
             }
           }
         )
+        })
       return bookingTemplateCreate
     }
   }
@@ -343,8 +351,8 @@ export class ParameterBookingTemplateService {
         }
       )
 
-    const flagSE =
-      checkSE.length > 0
+    const range = autoEndRange(startDate, endDate)
+    const decision = classifyAutoEndDate(checkSE, range.start, range.end)
 
     // let flagSE = false;
 
@@ -365,7 +373,7 @@ export class ParameterBookingTemplateService {
     //   flagSE = false;
     // }
 
-    if (flagSE) {
+    if (decision.action === 'overlap') {
       throw new HttpException(
         {
           status:
@@ -377,7 +385,14 @@ export class ParameterBookingTemplateService {
       )
     } else {
       const bookingTemplateEdit =
-        await this.prisma.booking_template.update(
+        await this.prisma.$transaction(async (tx) => {
+          if (decision.action === 'autoEnd') {
+            await tx.booking_template.updateMany({
+              where: {id: {in: decision.ids}},
+              data: autoEndRowData(range.start, userId)
+            })
+          }
+          return tx.booking_template.update(
           {
             where: {
               id: Number(id)
@@ -419,6 +434,7 @@ export class ParameterBookingTemplateService {
             }
           }
         )
+        })
       return bookingTemplateEdit
     }
   }

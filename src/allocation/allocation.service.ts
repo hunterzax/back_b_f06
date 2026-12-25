@@ -48,7 +48,8 @@ import {
   createAdjustedNominationContext,
   getAdjustedNomValueFast,
   deduplicateAllocationModesByStartDate,
-  getIntradayAllocationGasDays
+  getIntradayAllocationGasDays,
+  normalizedShipperIds
 } from 'src/common/utils/allocation.util'
 import * as nodemailer from 'nodemailer'
 import {contract_code, group, Prisma} from '@prisma/client'
@@ -74,9 +75,10 @@ import {
   queryShipperNominationFileWithRelationsForCal
 } from '@type/prisma.type'
 import {AllocationRepository} from './allocation.repository'
-import {findHvFromEntryArea, getAdjustNom2} from 'src/common/utils/nomination.util'
+import {findHvFromEntryArea, findHvFromNominationPoint, getAdjustNom2} from 'src/common/utils/nomination.util'
 import {shareShipper, parseGasHoursFromRows, shareShipperAtNomLevel} from 'src/common/utils/meter.util'
 import {sleep} from 'src/common/utils/async.util'
+import {numberToExcelColumn} from 'src/common/utils/export.util'
 import {join} from 'path'
 
 dayjs.extend(utc)
@@ -2421,7 +2423,7 @@ export class AllocationService {
 
   async allcationOnceId(payload: any, userId: any) {
     const {idAr, ...nPayload} = payload
-    const allocationManagement = await this.allocationManagementFromAllocationReport(nPayload, userId)
+    const allocationManagement = await this.allocationManagementWithNomValue(nPayload, userId)
 
     return allocationManagement
     // const fil = allocationManagement.filter((f: any) => {
@@ -2433,7 +2435,7 @@ export class AllocationService {
   async allcationOnceId_(payload: any, userId: any, id_?: any) {
     if (id_) {
       const {idAr, ...nPayload} = payload
-      const allocationManagement = await this.allocationManagementFromAllocationReport(nPayload, userId)
+      const allocationManagement = await this.allocationManagementWithNomValue(nPayload, userId)
       const fil = allocationManagement.filter((f: any) => {
         return id_.includes(f?.id)
       })
@@ -2441,7 +2443,7 @@ export class AllocationService {
       return fil
     } else {
       const {idAr, ...nPayload} = payload
-      const allocationManagement = await this.allocationManagementFromAllocationReport(nPayload, userId)
+      const allocationManagement = await this.allocationManagementWithNomValue(nPayload, userId)
 
       return allocationManagement
       // const fil = allocationManagement.filter((f: any) => {
@@ -3262,6 +3264,22 @@ export class AllocationService {
     let start_date_eod = await this.getStartDateForEod()
     let end_date_eod = getTodayStartAdd7().toDate()
 
+    if(payload?.startDate) {
+      if(payload.startDate instanceof Date) {
+        start_date_eod = payload.startDate
+      }
+      else if(typeof payload.startDate === 'string') {
+        start_date_eod = dayjs(payload.startDate).toDate()
+      }
+    }
+    if(payload?.endDate) {
+      if(payload.endDate instanceof Date) {
+        end_date_eod = payload.endDate
+      }
+      else if(typeof payload.endDate === 'string') {
+        end_date_eod = dayjs(payload.endDate).toDate()
+      }
+    }
     if (currentHour === 0) {
       end_date_eod = getTodayStartAdd7().subtract(1, 'day').toDate()
       currentHour = 24
@@ -3283,7 +3301,7 @@ export class AllocationService {
       await middleNotiInappMenuArr(
         this.prisma,
         'Balancing',
-        `The allocation and balancing process for all shippers and the following period ${dayjs(start_date_eod).format('YYYY-MM-DD')} to ${dayjs(end_date_eod).format('YYYY-MM-DD')} has waiting.`,
+        `The allocation and balancing process for all shippers and the following period ${dayjs(start_date_eod).format('DD/MM/YYYY')} to ${dayjs(end_date_eod).format('DD/MM/YYYY')} has waiting.`,
         [87, 88, 99, 100, 101], // custom type menus_id | 87 Balancing | 88 Vent/Commissioning/Other Gas | 100 Adjustment Daily Imbalance | 101 Adjust Accumulated Imbalance || 99 Intraday Acc. Imbalance Inventory Adjust
         1,
         'Alloc & Bal' //payload?.menu,
@@ -3291,7 +3309,7 @@ export class AllocationService {
       await middleNotiInappMenuArr(
         this.prisma,
         'Allocation',
-        `The allocation and balancing process for all shippers and the following period ${dayjs(start_date_eod).format('YYYY-MM-DD')} to ${dayjs(end_date_eod).format('YYYY-MM-DD')}  has waiting.`,
+        `The allocation and balancing process for all shippers and the following period ${dayjs(start_date_eod).format('DD/MM/YYYY')} to ${dayjs(end_date_eod).format('DD/MM/YYYY')}  has waiting.`,
         [80, 82], // custom type menus_id | 80 Allocation | 82 Allocation Management,
         1,
         'Alloc & Bal' //payload?.menu,
@@ -3621,12 +3639,13 @@ export class AllocationService {
   }
 
   async allocationReportView(payload: any, userId: any) {
-    const {start_date, end_date, skip, limit, tab, contract, shipper, gas_day, gas_hour, request_number, execute_timestamp, id} = payload
+    const {start_date, end_date, skip, limit, tab, contract, shipper, gas_day, gas_hour, request_number, execute_timestamp, is_last_version} = payload
 
     const start = getTodayStartAdd7(start_date)
     const end = getTodayEndAdd7(end_date)
     const startDate = start.toDate()
     const endDate = end.toDate()
+    const isLastVersion = `${is_last_version || true}`.trim().toLowerCase() === 'true'
 
     if (!start || !end || !start.isValid() || !end.isValid()) {
       throw new Error('⛔ Invalid date format')
@@ -3655,7 +3674,7 @@ export class AllocationService {
     // *request eviden api
     let evidenApi = []
     if (tab === '1' || tab === 1) {
-      evidenApi = await this.repo.getEvidenApiAllocationReportNom(start, end, true)
+      evidenApi = await this.repo.getEvidenApiAllocationReportNom(start, end, isLastVersion)
     } else {
       evidenApi = await this.repo.getEvidenApiAllocationIntradayReportNom(start, end)
     }
@@ -3667,10 +3686,17 @@ export class AllocationService {
       (flatEvidenApi ?? []).reduce((acc: any, curr: any) => {
         if (!(isMatch(curr.contract, contract) && isMatch(curr.shipper, shipper) && isMatch(curr.gas_day, gas_day) && isMatch(curr.gas_hour, gas_hour) && isMatch(curr.request_number, request_number) && isMatch(curr.execute_timestamp, execute_timestamp))) return acc
 
-        const key = `${curr.gas_day}|${curr.gas_hour}|${curr.shipper}|${curr.contract}|${curr.point}|${curr.entry_exit}|${curr.area}|${curr.zone}`
-
+        let key = `${curr.gas_day}|${curr.gas_hour}|${curr.shipper}|${curr.contract}|${curr.point}|${curr.entry_exit}|${curr.area}|${curr.zone}`
+        if(!isLastVersion) {
+          key += `|${curr.execute_timestamp}`
+          if (!acc[key]) {
+            acc[key] = curr
+          }
+        }
+        else{
         if (!acc[key] || acc[key].execute_timestamp < curr.execute_timestamp) {
           acc[key] = curr
+        }
         }
 
         return acc
@@ -4079,19 +4105,6 @@ export class AllocationService {
 
     console.log('convertSheet : ', convertSheet);
 
-    function numberToExcelColumn(col: number): string {
-      let result = ''
-      let n = col
-
-      while (n > 0) {
-        n--
-        result = String.fromCharCode(65 + (n % 26)) + result
-        n = Math.floor(n / 26)
-      }
-
-      return result
-    }
-
     const loopImportData = async (convertSheet:any) => {
       let throwErr = []
       let dataArr = []
@@ -4310,7 +4323,7 @@ export class AllocationService {
                 if (numKey <= lastKey) {
                   return true
                 } else {
-                  warningArr.push(`(${sheetName}) Missing or invalid Gas Day in Column ${numberToExcelColumn(numKey + 1)}; not saved.`)
+                  warningArr.push(`(${sheetName}) Missing or invalid Gas Day in Column ${numberToExcelColumn(numKey)}; not saved.`)
                   return false
                 }
               }
@@ -4361,7 +4374,7 @@ export class AllocationService {
                 continue
               }
             } else if (!activeConceptPoint) {
-              warningArr.push(`(${sheetName}) Missing or invalid Gas Day in Column ${numberToExcelColumn(5 + 1 + iDate)}; not saved.`)
+              warningArr.push(`(${sheetName}) Missing or invalid Gas Day in Column ${numberToExcelColumn(5 + iDate)}; not saved.`)
               continue
             }
             const dateValue = resultDateValue[iDate]['value']
@@ -4842,36 +4855,12 @@ export class AllocationService {
       },
       userId
     )
-    const normalizedShipperIds = (() => {
-      if (!shipperId) return []
-
-      if (Array.isArray(shipperId)) {
-        return shipperId
-      }
-
-      if (typeof shipperId === 'string') {
-        const value = shipperId.trim()
-
-        // กรณี "['NGP-S16-001','NGP-S16-002']"
-        if (value.startsWith('[') && value.endsWith(']')) {
-          return value
-            .slice(1, -1)
-            .split(',')
-            .map((item) => item.trim().replace(/^['"]|['"]$/g, ''))
-            .filter(Boolean)
-        }
-
-        // กรณี "NGP-S16-001"
-        return [value]
-      }
-
-      return []
-    })()
+    const normalizedShipperIdList = normalizedShipperIds(shipperId)
 
     const shipperIdFilter =
-      normalizedShipperIds.length > 0
+      normalizedShipperIdList.length > 0
         ? allocationReportViewGet?.filter((f: any) =>
-            normalizedShipperIds.includes(f?.shipper)
+            normalizedShipperIdList.includes(f?.shipper)
           )
         : allocationReportViewGet
     // const shipperIdFilter = !!shipperId
@@ -5407,7 +5396,7 @@ export class AllocationService {
   }
   // shipperId
   async allocationMonthlyReportApproved(payload: any, userId: any, ext?: any) {
-    if(payload){
+    if(!payload){
       throw new Error('payload not value')
 
     }
@@ -5448,16 +5437,27 @@ export class AllocationService {
     const version = `V.${versionCount}`
     // shipperId
     // payload
+    const normalizedShipperIdList = normalizedShipperIds(payload?.shipperId)
     const create = await this.prisma.allocation_monthly_report_approved.create({
       data: {
         monthText: monthYearFormat,
-        ...(payload?.shipperId && {
-          group: {
-            connect: {
-              id_name: payload?.shipperId
+        ...(
+          normalizedShipperIdList.length > 0 ? {
+            group: {
+              connect: {
+                id_name: normalizedShipperIdList[0]
+              }
+            }
+          } :
+          payload?.shipperId ? {
+            group: {
+              connect: {
+                id_name: payload?.shipperId
+              }
             }
           }
-        }),
+          : {}
+        ),
         contractCode,
         file: fileRun,
         version,
@@ -5628,7 +5628,7 @@ export class AllocationService {
   }
 
   async selectNomination(payload: any, userId: any) {
-    const {gasDay, area, ev, nominationPoint, unit, type} = payload
+    const {gasDay, area, ev, nominationPoint, unit, type, hvByNomPoint} = payload
     const todayStart = getTodayStartAdd7().toDate()
     const todayEnd = getTodayEndAdd7().toDate()
 
@@ -5692,6 +5692,7 @@ export class AllocationService {
     })
 
     const hvFromEntryArea = flagEv
+      ? hvByNomPoint !== 'true'
       ? await findHvFromEntryArea({
           prisma: this.prisma,
           targetArea: '',
@@ -5699,6 +5700,13 @@ export class AllocationService {
           dataList: dataList 
           // dataList: [] 
         })
+      : await findHvFromNominationPoint({
+        prisma: this.prisma,
+        targetArea: '',
+        gasDate: gasDayjs,
+        dataList: dataList 
+        // dataList: [] 
+      })
       : []
     console.log('hvFromEntryArea : ', hvFromEntryArea)
     // https://localhost:4001/master/quality-evaluation?gasDay=2026-08-13
@@ -8407,7 +8415,7 @@ export class AllocationService {
       from: `<${process.env.SMTP_USER}> `,
       // to: sendEmail,
       // to: ["teerapong.songsan@gmail.com"], 
-      bcc: sendEmail,
+      bcc: process.env.IS_FIX_MAIL_FOR_TEST ? ['kamonchanok@nueamek.com', 'sawetchote@nueamek.com'] : sendEmail,
       // bcc: ["teerapong.songsan@gmail.com", "niti.lkul@gmail.com"],
       subject: subject || '',
       attachments: [
@@ -8435,21 +8443,29 @@ export class AllocationService {
     <title>Document</title>
   </head>
   <body>
-    <div style="font-size: 16px;">
-      ${`เรียนผู้ใช้บริการที่เกี่ยวข้อง`}
-    </div>
+`
+    // + `<div style="font-size: 16px;">
+    //   ${`เรียนผู้ใช้บริการที่เกี่ยวข้อง`}
+    // </div>`
+    +`
     <div
       style="
         margin-top: 20px;
         font-size: 16px;
       "
     >
-      &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;${detail || '-'}
+`
+    + `${detail ? detail.replaceAll(/\n/g, '<br>').replace(/\s/g, "&nbsp;") : '&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;-'}`
+      // &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;${detail || '-'}
+    +`
     </div>
-    <div style="font-size: 16x; margin-top: 20px;">
-      ${`จึงเรียนมาเพื่อโปรดดำเนินการ`}
-    </div>
-
+`
+//     +`
+//     <div style="font-size: 16x; margin-top: 20px;">
+//       ${`จึงเรียนมาเพื่อโปรดดำเนินการ`}
+//     </div>
+// `
+    +`
     <div style="margin-top: 30px; font-size: 16px">
       <div style="font-weight: 700;">Best Regards,</div>
       <div style="margin-top: 10px;"><a href="${process.env.WEBS}">TPA System,</a> Allocation Management</div>
@@ -12014,6 +12030,883 @@ export class AllocationService {
     return nEodPorpRes
   }
 
+  async allocationManagementWithNomValue(payload: any, userId: any) {
+    // ฟังก์ชันนี้รวบรวมข้อมูล allocation จากหลายแหล่ง (EOD, Intraday, Nomination, Metering)
+    // เพื่อเตรียมข้อมูลที่ใช้แสดงบน Allocation Management (Tab 2)
+    const {start_date, end_date, skip, limit, ignoreDetail, share} = payload
+
+    // แปลงวันที่ให้เป็น dayjs ที่ timezone +7 พร้อมกันเพื่อใช้เป็นขอบเขตหลักของการดึงข้อมูล
+    const startDate = getTodayStartAdd7(start_date == 'undefined' ? undefined : start_date)
+    const endDate = getTodayEndAdd7(end_date == 'undefined' ? undefined : end_date)
+    console.time('allocationManagementWithNomValue s1')
+    // เวลาที่สุดท้ายของ Execute EOD
+    const lastestExecuteEod = await this.prisma.execute_eod.findFirst({orderBy: {execute_timestamp: 'desc'}, select: {execute_timestamp: true}})
+    // ดึง Execute (EOD) ที่อยู่ในช่วงวันที่ เพื่อใช้ตรวจสอบข้อมูลที่เผยแพร่จริง
+    const executeEodList = await this.prisma.execute_eod.findMany({
+      where: {
+        status: {
+          equals: 'OK',
+          mode: 'insensitive'
+        },
+        start_date_date: {
+          lte: endDate.toDate()
+        },
+        end_date_date: {
+          gte: startDate.toDate()
+        }
+      }
+    })
+    console.timeEnd('allocationManagementWithNomValue s1')
+    console.time('allocationManagementWithNomValue s2')
+    // ดึง Execute Intraday รายชั่วโมงในช่วงเวลาเดียวกัน
+    const executeIntradayList =
+      ignoreDetail == true
+        ? []
+        : await this.prisma.execute_intraday.findMany({
+            where: {
+              status: {
+                equals: 'OK',
+                mode: 'insensitive'
+              },
+              gas_day_date: {
+                gte: startDate.toDate(),
+                lte: endDate.toDate()
+              }
+            }
+          })
+    console.timeEnd('allocationManagementWithNomValue s2')
+    console.time('allocationManagementWithNomValue s3')
+    // ดึงรายการที่ถูกยกเลิกการเผยแพร่จาก Publication Center เพื่อใช้ตัดข้อมูลออก
+    const publicationCenterDeletedList = await this.prisma.publication_center.findMany({
+      where: {
+        AND: [
+          {
+            gas_day: {
+              gte: startDate.toDate()
+            }
+          },
+          {
+            gas_day: {
+              lte: endDate.toDate()
+            }
+          },
+          {
+            del_flag: true
+          }
+        ]
+      }
+    })
+
+    // เตรียมข้อมูล master สำหรับ entry_exit ทั้งหมด
+    const entryExitMaster = await this.prisma.entry_exit.findMany({
+      where: {}
+    })
+
+    const areaMaster = await this.prisma.area.findMany({
+      where: {}
+    })
+
+    // ดึง master metering point ที่ active ภายในช่วงวันที่
+    const meterMaster: meteringPointWithRelations[] = await this.prisma.metering_point.findMany({
+      where: {
+        AND: [
+          {
+            start_date: {
+              lte: endDate.toDate() // start_date ต้องก่อนหรือเท่ากับสิ้นสุดวันนี้
+            }
+          },
+          {
+            OR: [
+              {
+                end_date: null
+              }, // ถ้า end_date เป็น null
+              {
+                end_date: {
+                  gt: startDate.toDate()
+                }
+              } // ถ้า end_date ไม่เป็น null ต้องหลังหรือเท่ากับเริ่มต้นวันนี้
+            ]
+          }
+        ]
+      },
+      ...meteringPointPopulate
+    })
+
+    const meteringPointList = share === 'on' || share == true ? await shareShipper(meterMaster, this.prisma, startDate, endDate.endOf('day')) : meterMaster
+    console.timeEnd('allocationManagementWithNomValue s3')
+
+    console.time('allocationManagementWithNomValue s4')
+    const {minDate, maxDate} = await findMinMaxExeDate(this.prisma, start_date, end_date)
+
+    console.timeEnd('allocationManagementWithNomValue s4')
+
+    console.time('allocationManagementWithNomValue s5') // 1/5/2026-31/5/2026 13s -> 0.463s
+
+    let totalRecord: number | undefined = undefined
+    minDate &&
+      (await this.evidenApiAllocationEod(
+        {
+          start_date: minDate.format('YYYY-MM-DD'),
+          end_date: maxDate.format('YYYY-MM-DD'),
+          skip: 0,
+          limit: 1
+        },
+        (total_record: number) => {
+          totalRecord = total_record
+        }
+      ))
+
+    let evidenApiAllocationEod: any[] = []
+
+    if (minDate && maxDate) {
+      const dateList: string[] = []
+
+      let currentDate = minDate.startOf('day')
+      const endDate = maxDate.startOf('day')
+
+
+      while (currentDate.isBefore(endDate, 'day') || currentDate.isSame(endDate, 'day')) {
+        dateList.push(currentDate.format('YYYY-MM-DD'))
+        currentDate = currentDate.add(1, 'day')
+      }
+
+      // เรียกพร้อมกันครั้งละ 5 วัน
+      const concurrency = 5
+
+      for (let index = 0; index < dateList.length; index += concurrency) {
+        const dateChunk = dateList.slice(index, index + concurrency)
+
+        const chunkResult = await Promise.all(
+          dateChunk.map(async (date) => {
+            try {
+              const result = await this.evidenApiAllocationEod({
+                start_date: date,
+                end_date: date,
+
+                /*
+                 * เมื่อแยกเรียกทีละวัน
+                 * ควรเริ่ม skip ที่ 0 ของทุกวัน
+                 */
+                skip: 0,
+
+                /*
+                 * ต้องกำหนด limit ให้ครอบคลุมข้อมูลของหนึ่งวัน
+                 */
+                limit: totalRecord ? totalRecord : limit
+              })
+
+              return Array.isArray(result) ? result : []
+            } catch (error) {
+              console.error(`evidenApiAllocationEod error วันที่ ${date}:`, error)
+
+              return []
+            }
+          })
+        )
+
+        evidenApiAllocationEod.push(...chunkResult.flat())
+      }
+    }
+
+    console.timeEnd('allocationManagementWithNomValue s5')
+    console.time('allocationManagementWithNomValue s6')
+    const matchWithExecuteList = evidenApiAllocationEod.filter((item: any) => {
+      const itemGasDay = getTodayNowYYYYMMDDDfaultAdd7(item.gas_day)
+      return executeEodList?.some((executeData: any) => {
+        const executeStart = getTodayNowAdd7(executeData?.start_date_date)
+        const executeEnd = getTodayNowAdd7(executeData?.end_date_date)
+        return executeData?.request_number_id == item?.request_number && executeStart?.isSameOrBefore(itemGasDay, 'day') && executeEnd?.isSameOrAfter(itemGasDay, 'day')
+      })
+    })
+    const publishData = matchWithExecuteList.filter((evidenData: any) => {
+      return !publicationCenterDeletedList?.some((unpublishData: any) => {
+        return unpublishData?.execute_timestamp === evidenData.execute_timestamp && unpublishData?.gas_day_text === evidenData.gas_day
+      })
+    })
+    // Get the latest execute_timestamp for each unique combination of gas_day
+    const latestPublishData = publishData.reduce((acc: any[], current: any) => {
+      const existingIndex = acc.findIndex((item) => item.gas_day === current.gas_day)
+
+      if (existingIndex < 0) {
+        acc.push(current)
+      } else if (current.execute_timestamp > acc[existingIndex].execute_timestamp) {
+        acc[existingIndex] = current
+      }
+
+      return acc
+    }, [])
+    console.timeEnd('allocationManagementWithNomValue s6')
+    console.time('allocationManagementWithNomValue s7')
+    // เตรียม master ของ group และ concept point ที่ active ตามช่วง gas_day ที่มีข้อมูล
+    let groupMaster: group[] = []
+    let conceptPointMaster: conceptPointWithRelations[] = []
+    if (latestPublishData && latestPublishData.length > 0) {
+      // Extract all unique gas_day values and convert to dayjs objects for proper date comparison
+      const gasDays = [...new Set(latestPublishData.map((item: any) => item.gas_day))]
+
+      if (gasDays.length > 0) {
+        // Convert to dayjs objects for proper date comparison
+        const gasDayObjects = gasDays.map((date) => getTodayStartAdd7(date))
+
+        // Find min and max gas_day using dayjs comparison
+        const minGasDayObj = gasDayObjects.reduce((min, current) => (current.isBefore(min) ? current : min))
+        const maxGasDayObj = gasDayObjects.reduce((max, current) => (current.isAfter(max) ? current : max))
+
+        if (minGasDayObj.isValid() && maxGasDayObj.isValid()) {
+          groupMaster = await this.prisma.group.findMany({
+            where: {
+              user_type_id: 3,
+              OR: [
+                {
+                  end_date: null
+                },
+                {
+                  end_date: {
+                    gt: minGasDayObj.toDate()
+                  }
+                }
+              ],
+              start_date: {
+                lte: maxGasDayObj.toDate()
+              }
+            }
+          })
+
+          conceptPointMaster = await this.prisma.concept_point.findMany({
+            where: {
+              OR: [
+                {
+                  end_date: null
+                },
+                {
+                  end_date: {
+                    gt: minGasDayObj.toDate()
+                  }
+                }
+              ],
+              start_date: {
+                lte: maxGasDayObj.toDate()
+              }
+            },
+            ...conceptPointPopulate
+          })
+        }
+      }
+    }
+    console.timeEnd('allocationManagementWithNomValue s7')
+    console.time('allocationManagementWithNomValue s8')
+    // คลี่โครงสร้าง Eviden (ระดับ gas_day → contract → point) ให้อยู่ในรูป flat list พร้อมข้อมูล group
+    const newEOD = latestPublishData.flatMap((fm: any) => {
+      const {data: data1, ...fmD} = fm
+
+      const gasDayjs = getTodayNowYYYYMMDDDfaultAdd7(fm.gas_day)
+      const gasDay = gasDayjs.toDate()
+
+      const nData = data1?.flatMap((dFm: any) => {
+        const {data: data2, ...fmD2} = dFm
+
+        const activeGroup: group = groupMaster.find((group) => group.start_date <= gasDay && (group.end_date === null || group.end_date >= gasDay) && isMatch(group.id_name, dFm.shipper))
+
+        const nData2 = data2.map((dFm2: any) => {
+          return {
+            ...fmD,
+            ...fmD2,
+            ...dFm2,
+            group: activeGroup
+          }
+        })
+
+        return [...nData2]
+      })
+
+      return [...nData]
+    })
+    console.timeEnd('allocationManagementWithNomValue s8')
+    console.time('allocationManagementWithNomValue s9')
+    // Generate dateArrayForIntraday based on actual gas_day values from newEOD
+    const dateArrayForIntraday: string[] = []
+
+    if (newEOD && newEOD.length > 0) {
+      // Extract all unique gas_day values and convert to dayjs objects for proper date comparison
+      const gasDays = [...new Set(newEOD.map((item: any) => item.gas_day))]
+
+      if (gasDays.length > 0) {
+        // Convert to dayjs objects for proper date comparison
+        const gasDayObjects = gasDays.map((date) => getTodayStartAdd7(date))
+
+        // Find min and max gas_day using dayjs comparison
+        const minGasDayObj = gasDayObjects.reduce((min, current) => (current.isBefore(min) ? current : min))
+        const maxGasDayObj = gasDayObjects.reduce((max, current) => (current.isAfter(max) ? current : max))
+
+        if (minGasDayObj.isValid() && maxGasDayObj.isValid()) {
+          let current = minGasDayObj
+
+          while (current.isSameOrBefore(maxGasDayObj)) {
+            dateArrayForIntraday.push(current.format('YYYY-MM-DD'))
+            current = current.add(1, 'day')
+          }
+        }
+      }
+    }
+    console.timeEnd('allocationManagementWithNomValue s9')
+
+    console.time('allocationManagementWithNomValue s10') // 1/5/2026-31/5/2026 5s
+    let intradayEviden =
+      ignoreDetail == true
+        ? []
+        : (
+            await Promise.all(
+              dateArrayForIntraday.map(async (date) => {
+                try {
+                  let intraDayTotalRecord: number | undefined = undefined
+                  await this.evidenApiAllocationIntraday(
+                    {
+                      gas_day: date,
+                      start_hour: 1,
+                      end_hour: 24,
+                      skip: 0,
+                      limit: 1
+                    },
+                    (total_record: number) => {
+                      intraDayTotalRecord = total_record
+                    }
+                  )
+                  const evidenApiAllocationIntraday = await this.evidenApiAllocationIntraday({
+                    gas_day: date,
+                    start_hour: 1,
+                    end_hour: 24,
+                    skip: intraDayTotalRecord ? 0 : skip,
+                    limit: intraDayTotalRecord ? intraDayTotalRecord : limit
+                  })
+                  return evidenApiAllocationIntraday
+                } catch (error) {
+                  return []
+                }
+              })
+            )
+          ).flat()
+
+    const matchWithExecuteIntradayList = intradayEviden.filter((item: any) => {
+      const itemGasDay = getTodayNowYYYYMMDDDfaultAdd7(item.gas_day)
+      return executeIntradayList?.some((executeData: any) => {
+        const executeGasDay = getTodayNowAdd7(executeData.gas_day)
+        return executeData.request_number_id == item.request_number && executeData.gas_hour == item.gas_hour && executeGasDay.isSame(itemGasDay, 'day')
+      })
+    })
+
+    const publishIntradayData = matchWithExecuteIntradayList.filter((evidenData: any) => {
+      return !publicationCenterDeletedList?.some((unpublishData: any) => {
+        return unpublishData?.execute_timestamp === evidenData?.execute_timestamp && unpublishData?.gas_day_text === evidenData?.gas_day && unpublishData?.gas_hour === evidenData?.gas_hour
+      })
+    })
+    console.timeEnd('allocationManagementWithNomValue s10')
+    console.time('allocationManagementWithNomValue s11')
+    // Get the latest execute_timestamp for each unique combination of gas_day
+    const latestPublishIntradayData = publishIntradayData.reduce((acc: any[], current: any) => {
+      const existingIndex = acc.findIndex((item) => item.gas_day === current.gas_day)
+
+      if (existingIndex < 0) {
+        acc.push(current)
+      } else if (current.gas_hour > acc[existingIndex].gas_hour) {
+        acc[existingIndex] = current
+      } else if (current.gas_hour == acc[existingIndex].gas_hour && current.execute_timestamp > acc[existingIndex].execute_timestamp) {
+        acc[existingIndex] = current
+      }
+
+      return acc
+    }, [])
+    console.timeEnd('allocationManagementWithNomValue s11')
+    console.time('allocationManagementWithNomValue s12')
+    let allocationMaster = await this.prisma.allocation_management.findMany({
+      where: {
+        gas_day: {
+          gte: startDate.toDate(),
+          lte: endDate.toDate()
+        }
+      },
+      include: {
+        allocation_management_comment: {
+          include: {
+            allocation_status: true,
+            create_by_account: {
+              select: {
+                id: true,
+                email: true,
+                first_name: true,
+                last_name: true
+              }
+            },
+            update_by_account: {
+              select: {
+                id: true,
+                email: true,
+                first_name: true,
+                last_name: true
+              }
+            }
+          }
+          // orderBy: { id: "desc" }
+        },
+        allocation_management_shipper_review: {
+          include: {},
+          take: 1,
+          orderBy: {
+            create_date: 'desc'
+          }
+        },
+        allocation_status: true
+      }
+    })
+    console.timeEnd('allocationManagementWithNomValue s12')
+    console.time('allocationManagementWithNomValue s13')
+    let newAllocation = []
+    const resultEodLast: any = Object.values(
+      newEOD.reduce((acc, curr) => {
+        const key = `${curr.gas_day}|${curr.shipper}|${curr.contract}|${curr.point}|${curr.entry_exit}|${curr.area}|${curr.zone}`
+        if (!acc[key] || acc[key].execute_timestamp < curr.execute_timestamp) {
+          acc[key] = curr
+        }
+        return acc
+      }, {})
+    )
+
+    for (let i = 0; i < resultEodLast.length; i++) {
+      const findAllocationMaster = allocationMaster.find((f: any) => {
+        return (
+          f?.gas_day_text === resultEodLast[i]?.gas_day &&
+          f?.shipper_name_text === resultEodLast[i]?.shipper &&
+          f?.contract_code_text === resultEodLast[i]?.contract &&
+          f?.point_text === resultEodLast[i]?.point &&
+          f?.entry_exit_text === resultEodLast[i]?.entry_exit &&
+          f?.area_text === resultEodLast[i]?.area &&
+          f?.zone_text === resultEodLast[i]?.zone
+        )
+      })
+
+      if (!!!findAllocationMaster) {
+        newAllocation.push({
+          allocation_status_id: 1,
+          shipper_name_text: resultEodLast[i]?.shipper,
+          gas_day_text: resultEodLast[i]?.gas_day,
+          contract_code_text: resultEodLast[i]?.contract,
+          point_text: resultEodLast[i]?.point,
+          entry_exit_text: resultEodLast[i]?.entry_exit,
+          area_text: resultEodLast[i]?.area,
+          zone_text: resultEodLast[i]?.zone,
+          gas_day: getTodayNowYYYYMMDDDfaultAdd7(resultEodLast[i]?.gas_day + 'T00:00:00Z').toDate(),
+          create_date: getTodayNowAdd7().toDate(),
+          create_date_num: getTodayNowAdd7().unix(),
+          create_by: Number(userId)
+        })
+      }
+    }
+    console.timeEnd('allocationManagementWithNomValue s13')
+    console.time('allocationManagementWithNomValue s14')
+    if (newAllocation.length > 0) {
+      // create
+      try {
+        await this.prisma.allocation_management.createMany({
+          data: newAllocation
+        })
+      } catch (error) {
+        console.log('Create log for allocation management error: ', error)
+      }
+
+      allocationMaster = await this.prisma.allocation_management.findMany({
+        where: {
+          gas_day: {
+            gte: startDate.toDate(),
+            lte: endDate.toDate()
+          }
+        },
+        include: {
+          allocation_management_comment: {
+            include: {
+              allocation_status: true,
+              create_by_account: {
+                select: {
+                  id: true,
+                  email: true,
+                  first_name: true,
+                  last_name: true
+                }
+              },
+              update_by_account: {
+                select: {
+                  id: true,
+                  email: true,
+                  first_name: true,
+                  last_name: true
+                }
+              }
+            }
+            // orderBy: { id: "desc" }
+          },
+          allocation_management_shipper_review: {
+            include: {},
+            take: 1,
+            orderBy: {
+              create_date: 'desc'
+            }
+          },
+          allocation_status: true
+        }
+      })
+    }
+    console.timeEnd('allocationManagementWithNomValue s14')
+
+    /**
+     * ใช้ JSON.stringify ป้องกัน key ชนกัน
+     * กรณีข้อมูลมีเครื่องหมาย | หรือเครื่องหมายพิเศษ
+     */
+    const createKey = (...values: any[]) => JSON.stringify(values)
+    console.time('allocationManagementWithNomValue s15') // 1/5/2026-31/5/2026 11s -> 0.463s
+
+    /**
+     * ============================================================
+     * 1. สร้าง index สำหรับ Intraday
+     * ============================================================
+     *
+     * โค้ดเดิมใช้ .find() หา gas day
+     * ดังนั้นถ้ามี gas day ซ้ำ ต้องใช้ข้อมูลตัวแรกเท่านั้น
+     */
+
+    const intradayGasDayMap = new Map<string, any>()
+
+    for (const intraday of latestPublishIntradayData ?? []) {
+      const gasDay = intraday?.gasday ?? intraday?.gas_day
+
+      if (!intradayGasDayMap.has(gasDay)) {
+        intradayGasDayMap.set(gasDay, intraday)
+      }
+    }
+
+    /**
+     * เก็บ intraday record ตัวสุดท้ายตามเงื่อนไข
+     *
+     * เพราะโค้ดเดิม:
+     * filter(...).map(...).at(-1)
+     *
+     * จึงต้องใช้ตัวสุดท้ายที่ตรงกับ:
+     * gasDay + contract + shipper + point
+     */
+    const intradayLastRecordMap = new Map<string, any>()
+
+    for (const [gasDay, intraday] of intradayGasDayMap) {
+      for (const intraItem of intraday?.data ?? []) {
+        const pointSet = new Set<any>()
+
+        for (const dataItem of intraItem?.data ?? []) {
+          pointSet.add(dataItem?.point)
+        }
+
+        for (const point of pointSet) {
+          const key = createKey(gasDay, intraItem?.contract, intraItem?.shipper, point)
+
+          /**
+           * set ทับได้เลย เพราะต้องการตัวสุดท้าย
+           * ให้เหมือน .at(-1)
+           */
+          intradayLastRecordMap.set(key, intraItem)
+        }
+      }
+    }
+
+    /**
+     * ============================================================
+     * 2. สร้าง index สำหรับ Area
+     * ============================================================
+     *
+     * areaMaster เดิมใช้ find แบบ ===
+     * ถ้ามีชื่อซ้ำ ต้องเก็บตัวแรก
+     */
+
+    const areaMasterMap = new Map<string, any>()
+
+    for (const area of areaMaster ?? []) {
+      const key = area?.name
+
+      if (!areaMasterMap.has(key)) {
+        areaMasterMap.set(key, area)
+      }
+    }
+
+    /**
+     * ============================================================
+     * 3. Cache สำหรับข้อมูลที่ใช้ isMatch
+     * ============================================================
+     *
+     * เนื่องจาก isMatch อาจไม่ใช่การเปรียบเทียบแบบ ===
+     * จึงใช้ cache ตาม point ที่เคยค้นหาแล้ว
+     */
+
+    const meterNameCache = new Map<string, string[]>()
+    const entryExitCache = new Map<string, any>()
+
+    const getMeterNames = (pointType: any, point: any): string[] => {
+      const cacheKey = createKey(pointType, point)
+
+      const cached = meterNameCache.get(cacheKey)
+
+      if (cached !== undefined) {
+        return cached
+      }
+
+      let meterName: string[] = []
+
+      if (meterMaster && isMatch(pointType, 'NOM')) {
+        meterName = (meterMaster ?? []).filter((meteringPoint: any) => isMatch(meteringPoint?.nomination_point?.nomination_point, point)).map((meteringPoint: any) => meteringPoint?.metered_point_name)
+      } else if (conceptPointMaster && isMatch(pointType, 'CONCEPT')) {
+        let conceptPointName = point
+
+        if (isMatch(point, 'East_to_BVW10')) {
+          conceptPointName = 'BVW10 East'
+        } else if (isMatch(point, 'West_to_BVW10')) {
+          conceptPointName = 'BVW10 West'
+        } else if (isMatch(point, 'East_to_RA6')) {
+          conceptPointName = 'RA6 EAST'
+        } else if (isMatch(point, 'West_to_RA6')) {
+          conceptPointName = 'RA6 WEST'
+        }
+
+        meterName = (conceptPointMaster ?? [])
+          .filter((conceptPoint: any) => {
+            return conceptPoint?.type_concept_point?.name?.toUpperCase()?.includes('METER') && (isMatch(conceptPoint?.concept_point, point) || isMatch(conceptPoint?.concept_point, conceptPointName))
+          })
+          .map((conceptPoint: any) => conceptPoint?.concept_point)
+      } else if (meterMaster && isMatch(pointType, 'NONTPA')) {
+        meterName = (meterMaster ?? []).filter((meteringPoint: any) => isMatch(meteringPoint?.non_tpa_point?.non_tpa_point_name, point)).map((meteringPoint: any) => meteringPoint?.metered_point_name)
+      } else {
+        const meterSet = new Set<string>()
+
+        for (const meteringPoint of meterMaster ?? []) {
+          if (meteringPoint?.nomination_point?.nomination_point === point) {
+            meterSet.add(meteringPoint?.metered_point_name)
+          }
+        }
+
+        meterName = [...meterSet]
+      }
+
+      meterNameCache.set(cacheKey, meterName)
+
+      return meterName
+    }
+
+    const getEntryExitObject = (entryExit: any) => {
+      if (entryExitCache.has(entryExit)) {
+        return entryExitCache.get(entryExit)
+      }
+
+      const result = (entryExitMaster ?? []).find((item: any) => isMatch(item?.name, entryExit))
+
+      entryExitCache.set(entryExit, result)
+
+      return result
+    }
+
+    /**
+     * ============================================================
+     * 5. สร้าง nEodPorp
+     * ============================================================
+     */
+
+    const eodPorp = resultEodLast && (resultEodLast ?? []).map((eod: any) => {
+      const nominationValue = eod?.nominated_value
+
+      const systemAllocation = eod?.value
+
+      const previousAllocationTPAforReview = eod?.previous_value
+
+      /**
+       * หา intraday ตัวสุดท้ายที่ตรงกับ
+       * gasDay + contract + shipper + point
+       */
+      const intradayKey = createKey(eod?.gas_day, eod?.contract, eod?.shipper, eod?.point)
+
+      const lastIntradayRecord = intradayLastRecordMap.get(intradayKey)
+
+      /**
+       * ใน record ตัวสุดท้าย หา data ที่ตรงรายละเอียดทั้งหมด
+       */
+      const dataIntraDay =
+        lastIntradayRecord?.data?.find((dataItem: any) => {
+          return dataItem?.point === eod?.point && dataItem?.point_type === eod?.point_type && dataItem?.area === eod?.area && dataItem?.zone === eod?.zone && dataItem?.entry_exit === eod?.entry_exit
+        }) ?? null
+
+      const intradaySystem = dataIntraDay?.value
+
+      const meterName = getMeterNames(eod?.point_type, eod?.point)
+
+      const entry_exit_obj = getEntryExitObject(eod?.entry_exit)
+
+      const area_obj = areaMasterMap.get(eod?.area)
+
+      return {
+        ...eod,
+        nominationValue,
+        systemAllocation,
+        previousAllocationTPAforReview,
+        intradaySystem,
+        meterName,
+        entry_exit_obj,
+        area_obj
+      }
+    }) || []
+    const nEodPorp = share === 'on' || share == true ? eodPorp.filter((item: any) => meteringPointList.some((meteringPoint) => item.meterName.includes(meteringPoint.metered_point_name) || item.meterName.includes(meteringPoint.metered_point_name))) : eodPorp
+
+    console.timeEnd('allocationManagementWithNomValue s15')
+
+    console.time('allocationManagementWithNomValue s16') // 1/5/2026-31/5/2026 42s -> 17s
+
+    let meterUse: any[] = []
+
+    if (ignoreDetail !== true && ignoreDetail != 'true') {
+      const startDate = dayjs(start_date ?? dayjs().format('YYYY-MM-DD')).startOf('day')
+
+      const endDate = dayjs(end_date ?? dayjs().format('YYYY-MM-DD')).startOf('day')
+
+      // สร้าง array วันที่ เช่น
+      // ["2026-06-01", "2026-06-02", ..., "2026-06-30"]
+      const dateList: string[] = []
+
+      let currentDate = startDate
+
+      while (currentDate.isBefore(endDate, 'day') || currentDate.isSame(endDate, 'day')) {
+        dateList.push(currentDate.format('YYYY-MM-DD'))
+        currentDate = currentDate.add(1, 'day')
+      }
+
+
+      // เรียกทุกวันพร้อมกัน
+      const meterUseByDate = await Promise.all(
+        dateList.map(async (date) => {
+          try {
+            const result = await this.meteringManagementService.getDataLogic2(
+              {
+                share: share === 'on' || share == true ? 'on' : 'off',
+                start_date: date,
+                end_date: date
+              },
+              true,
+              meteringPointList,
+              userId
+            )
+
+            return Array.isArray(result) ? result : []
+          } catch (error) {
+            // console.error(`getDataLogic2 error วันที่ ${date}:`, error);
+            return []
+          }
+        })
+      )
+
+      // รวม array ของทุกวันให้เป็น array เดียว
+      meterUse = meterUseByDate.flat()
+    }
+
+    console.timeEnd('allocationManagementWithNomValue s16')
+
+    console.time('allocationManagementWithNomValue s17') // 1/5/2026-31/5/2026 11s -> 0.095s
+
+    /**
+     * ============================================================
+     * 6. สรุป Energy จาก meterUse ตาม gasDay + meteringPointId
+     * ============================================================
+     *
+     * จากเดิม:
+     * meterUse.filter(...) ทุกครั้งที่วน nEodPorp
+     *
+     * เปลี่ยนเป็น:
+     * สรุปผลไว้ใน Map เพียงครั้งเดียว
+     */
+    const meterEnergyMap = new Map<string, number>()
+
+    for (const meter of meterUse ?? []) {
+      const key = createKey(meter?.gasDay, meter?.meteringPointId)
+
+      const energy = parseToNumber(meter?.energy) ?? 0
+      const currentEnergy = meterEnergyMap.get(key) ?? 0
+
+      meterEnergyMap.set(key, currentEnergy + energy)
+    }
+
+    /**
+     * ============================================================
+     * 7. สร้าง Map สำหรับ allocationMaster
+     * ============================================================
+     *
+     * ต้องใช้ 7 field ในการจับคู่:
+     * - gas_day_text
+     * - shipper_name_text
+     * - contract_code_text
+     * - point_text
+     * - entry_exit_text
+     * - area_text
+     * - zone_text
+     */
+    const allocationMasterMap = new Map<string, any>()
+
+    for (const allocation of allocationMaster ?? []) {
+      const key = createKey(allocation?.gas_day_text, allocation?.shipper_name_text, allocation?.contract_code_text, allocation?.point_text, allocation?.entry_exit_text, allocation?.area_text, allocation?.zone_text)
+
+      /**
+       * ใช้เฉพาะข้อมูลตัวแรก เพื่อให้พฤติกรรมเหมือน Array.find()
+       *
+       * ถ้ามี key ซ้ำกัน Array.find() เดิมจะคืนตัวแรก
+       */
+      if (!allocationMasterMap.has(key)) {
+        allocationMasterMap.set(key, allocation)
+      }
+    }
+
+    /**
+     * ============================================================
+     * 8. สร้างผลลัพธ์ nEodPorpRes
+     * ============================================================
+     */
+    const nEodPorpRes = (nEodPorp ?? []).map((item: any) => {
+      /**
+       * รวมค่าพลังงานจาก Meter ทุกตัวใน item.meterName
+       *
+       * ยังคงวน meterName ตามเดิม ดังนั้นถ้า meterName มีค่าซ้ำ
+       * ผลลัพธ์ก็จะบวกซ้ำเหมือนโค้ดเดิม
+       */
+      let meteringValue = 0
+      let meterNameSubValue = []
+      for (const meterPointId of item?.meterName ?? []) {
+        const meterKey = createKey(item?.gas_day, meterPointId)
+        meterNameSubValue.push(meterEnergyMap.get(meterKey) ?? 0)
+        meteringValue += meterEnergyMap.get(meterKey) ?? 0
+      }
+
+      const allocationKey = createKey(item?.gas_day, item?.shipper, item?.contract, item?.point, item?.entry_exit, item?.area, item?.zone)
+
+      const aMaster = allocationMasterMap.get(allocationKey)
+
+      let shouldReplacePreviousValueWithCurrentValue = false
+      if(!item?.previous_value && aMaster?.allocation_management_shipper_review?.length > 0 && lastestExecuteEod?.execute_timestamp >= item?.execute_timestamp) {
+        shouldReplacePreviousValueWithCurrentValue = true
+      }
+
+      return {
+        ...item,
+        id: aMaster?.id || null,
+        previous_value: shouldReplacePreviousValueWithCurrentValue ? item?.value : item?.previous_value,
+        previousAllocationTPAforReview: shouldReplacePreviousValueWithCurrentValue ? item?.value : item?.previousAllocationTPAforReview,
+        allocation_status: aMaster?.allocation_status || null,
+        review_code: aMaster?.review_code || null,
+        allocation_management_comment: aMaster?.allocation_management_comment || [],
+        allocation_management_shipper_review: aMaster?.allocation_management_shipper_review || [],
+        meteringValue,
+        meterNameSubValue
+      }
+    })
+    console.timeEnd('allocationManagementWithNomValue s17')
+
+    return nEodPorpRes
+  }
+
   //
   async allocationQuery(payload: any, userId: any) {
     // ฟังก์ชันนี้ใช้ดึงข้อมูล allocation สำหรับหน้า(Daily/Intraday) (Tab 1/2)
@@ -13343,15 +14236,570 @@ export class AllocationService {
     return response
   }
 
+  async allocationQueryWithNomValue(payload: any, userId: any) {
+    // ฟังก์ชันนี้ใช้ดึงข้อมูล allocation สำหรับหน้า(Daily/Intraday) (Tab 1/2)
+    // โดยรวมข้อมูลจาก Eviden (EOD/Intraday), Nomination และ Allocation ในระบบ
+    const {start_date, end_date, is_last_version, version, skip, limit, tab} = payload
+    console.time('[RUNTIME] allocationQuery')
+
+    // *Input validation
+    const startDate = getTodayStartAdd7(start_date)
+    const endDate = getTodayEndAdd7(end_date)
+
+    if (!startDate.isValid() || !endDate.isValid()) {
+      throw new Error('⛔ Invalid date format')
+    }
+
+    if (endDate && endDate.isBefore(startDate)) {
+      throw new Error('⛔ End date must be after or equal to start date')
+    }
+
+    console.time('allocationQuery s1')
+    // *Query Necessary Data
+    // เตรียม master entry_exit ไว้ใช้แม็ปข้อมูลในภายหลัง
+    const entryExitMaster = await this.repo.getEntryExit()
+    console.timeEnd('allocationQuery s1')
+    console.time('allocationQuery s3')
+
+    const lastestExecuteEod = await this.prisma.execute_eod.findFirst({orderBy: {execute_timestamp: 'desc'}, select: {execute_timestamp: true}})
+    // สร้างรายการวันภายในช่วงที่เลือก เพื่อใช้เรียก Eviden intraday เมื่อจำเป็น
+
+    // *Reqeust Eviden API
+    // ถ้าเรียกไปเกินวันที่มี eviden จะ error ต้องรอเขาแก้ก่อน
+    let evidenApiAllocation = []
+    let intradayEviden = []
+    if (tab === '2') {
+      // intraday
+      console.time('allocationQuery s3.1')
+      let intradayList = []
+
+      if (startDate && endDate) {
+        const dateList: string[] = [];
+
+        let currentDate = startDate.startOf('day');
+        const maxDate = endDate.startOf('day');
+
+        while (currentDate.isBefore(maxDate, 'day') || currentDate.isSame(maxDate, 'day')) {
+          dateList.push(currentDate.format('YYYY-MM-DD'));
+          currentDate = currentDate.add(1, 'day');
+        }
+
+        // เรียกพร้อมกันครั้งละ 5 วัน
+        const concurrency = 5;
+
+        for (let index = 0; index < dateList.length; index += concurrency) {
+          const dateChunk = dateList.slice(index, index + concurrency);
+
+          const chunkResult = await Promise.all(
+            dateChunk.map(async (date) => {
+              try {
+                let intraDayTotalRecord: number | undefined = undefined
+                await this.evidenApiAllocationIntraday(
+                  {
+                    gas_day: date,
+                    start_hour: 1,
+                    end_hour: 24,
+                    skip: 0,
+                    limit: 1
+                  },
+                  (total_record: number) => {
+                    intraDayTotalRecord = total_record
+                  }
+                )
+                const evidenApiAllocationIntraday = await this.evidenApiAllocationIntraday({
+                  gas_day: date,
+                  start_hour: 1,
+                  end_hour: 24,
+                  skip: intraDayTotalRecord ? 0 : skip,
+                  limit: intraDayTotalRecord ? intraDayTotalRecord : limit
+                })
+
+                return Array.isArray(evidenApiAllocationIntraday) ? evidenApiAllocationIntraday : [];
+              } catch (error) {
+                console.error(`evidenApiAllocationIntraday error วันที่ ${date}:`, error);
+
+                return [];
+              }
+            }),
+          );
+
+          intradayList.push(...chunkResult.flat());
+        }
+      }
+      // ดึง Execute Intraday รายชั่วโมงในช่วงเวลาเดียวกัน
+      const executeIntradayList = await this.prisma.execute_intraday.findMany({
+        where: {
+          status: {
+            equals: 'OK',
+            mode: 'insensitive'
+          },
+          gas_day_date: {
+            gte: startDate.toDate(),
+            lte: endDate.toDate()
+          }
+        }
+      })
+
+      const matchWithExecuteIntradayList = intradayList.filter((item: any) => {
+        const itemGasDay = getTodayNowYYYYMMDDDfaultAdd7(item.gas_day)
+        return executeIntradayList?.some((executeData: any) => {
+          const executeGasDay = getTodayNowAdd7(executeData.gas_day)
+          return executeData.request_number_id == item.request_number && executeData.gas_hour == item.gas_hour && executeGasDay.isSame(itemGasDay, 'day')
+        })
+      })
+      intradayEviden = matchWithExecuteIntradayList
+      evidenApiAllocation = matchWithExecuteIntradayList
+      console.timeEnd('allocationQuery s3.1')
+    } else if (tab === '1') {
+      // Daily (EOD)
+      let evidenApiAllocationEod: any[] = [];
+
+      if (startDate && endDate) {
+        const dateList: string[] = [];
+
+        let currentDate = startDate.startOf('day');
+        const maxDate = endDate.startOf('day');
+
+        while (currentDate.isBefore(maxDate, 'day') || currentDate.isSame(maxDate, 'day')) {
+          dateList.push(currentDate.format('YYYY-MM-DD'));
+          currentDate = currentDate.add(1, 'day');
+        }
+
+        // เรียกพร้อมกันครั้งละ 5 วัน
+        const concurrency = 5;
+
+        for (let index = 0; index < dateList.length; index += concurrency) {
+          const dateChunk = dateList.slice(index, index + concurrency);
+
+          const chunkResult = await Promise.all(
+            dateChunk.map(async (date) => {
+              try {
+                let totalRecord: number | undefined = undefined;
+                await this.evidenApiAllocationEod(
+                  {
+                    start_date: startDate.format('YYYY-MM-DD'),
+                    end_date: endDate.format('YYYY-MM-DD'),
+                    skip: 0,
+                    limit: 1,
+                  },
+                  (total_record: number) => {
+                    totalRecord = total_record;
+                  },
+                )
+
+                const result = await this.evidenApiAllocationEod({
+                  start_date: date,
+                  end_date: date,
+
+                  /*
+                   * เมื่อแยกเรียกทีละวัน
+                   * ควรเริ่ม skip ที่ 0 ของทุกวัน
+                   */
+                  skip: 0,
+
+                  /*
+                   * ต้องกำหนด limit ให้ครอบคลุมข้อมูลของหนึ่งวัน
+                   */
+                  limit: totalRecord ? totalRecord : limit,
+                });
+
+                return Array.isArray(result) ? result : [];
+              } catch (error) {
+                console.error(`evidenApiAllocationEod error วันที่ ${date}:`, error);
+
+                return [];
+              }
+            }),
+          );
+
+          evidenApiAllocationEod.push(...chunkResult.flat());
+        }
+      }
+      
+      // ดึง Execute (EOD) ที่อยู่ในช่วงวันที่ เพื่อใช้ตรวจสอบข้อมูลที่เผยแพร่จริง
+      const executeEodList = await this.prisma.execute_eod.findMany({
+        where: {
+          status: {
+            equals: 'OK',
+            mode: 'insensitive'
+          },
+          start_date_date: {
+            lte: endDate.toDate()
+          },
+          end_date_date: {
+            gte: startDate.toDate()
+          }
+        }
+      })
+      evidenApiAllocation = evidenApiAllocationEod.filter((item: any) => {
+        const itemGasDay = getTodayNowYYYYMMDDDfaultAdd7(item.gas_day)
+        return executeEodList?.some((executeData: any) => {
+          const executeStart = getTodayNowAdd7(executeData?.start_date_date)
+          const executeEnd = getTodayNowAdd7(executeData?.end_date_date)
+          return executeData?.request_number_id == item?.request_number && executeStart?.isSameOrBefore(itemGasDay, 'day') && executeEnd?.isSameOrAfter(itemGasDay, 'day')
+        })
+      })
+    }
+    console.timeEnd('allocationQuery s3')
+    console.time('allocationQuery s4')
+    console.log('[INFO] allocationQuery: evidenApiAllocation (FINAL) count =', evidenApiAllocation?.length || 0)
+    // *Process Response Eviden
+    evidenApiAllocation = version && Array.isArray(evidenApiAllocation) ? evidenApiAllocation.filter((item: any) => version.includes(item?.execute_timestamp)) : (evidenApiAllocation || [])
+
+    // คลี่โครงสร้าง Eviden ให้อยู่ในรูป flat list พร้อมแนบข้อมูล shipper/group
+    evidenApiAllocation = await flatEvidenApiResponse(evidenApiAllocation, this.prisma)
+
+    console.timeEnd('allocationQuery s4')
+    console.time('allocationQuery s5')
+
+    // โหลด allocation ในระบบระหว่างช่วงวันที่มาเตรียมประกอบผลลัพธ์
+    let allocationMaster = await this.repo.getAllocationManagement(startDate.toDate(), endDate.toDate())
+    console.timeEnd('allocationQuery s5')
+    console.time('allocationQuery s6')
+    // ถ้าเลือก is_last_version จะเลือกเฉพาะ execute ล่าสุดต่อ key หลัก
+    const allowConceptPoints = ['East_to_BVW10', 'West_to_BVW10', 'East_to_RA6', 'West_to_RA6']
+    const result: any = is_last_version
+      ? Object.values(
+          evidenApiAllocation.reduce((acc, curr) => {
+            if (curr.point_type === 'CONCEPT' && !allowConceptPoints.includes(curr.point)) return acc
+            const gas_hour = curr && curr?.gas_hour || 24
+            const key = `${curr.gas_day}|${gas_hour}|${curr.shipper}|${curr.contract}|${curr.point}|${curr.entry_exit}|${curr.area}|${curr.zone}`
+            if (!acc[key] || acc[key].execute_timestamp < curr.execute_timestamp) {
+              acc[key] = curr
+            }
+            return acc
+          }, {})
+        )
+      : Object.values(
+          evidenApiAllocation.reduce((acc, curr) => {
+            if (curr.point_type === 'CONCEPT' && !allowConceptPoints.includes(curr.point)) return acc
+            const gas_hour = curr && curr?.gas_hour || 24
+            const key = `${curr.gas_day}|${gas_hour}|${curr.shipper}|${curr.contract}|${curr.point}|${curr.entry_exit}|${curr.area}|${curr.zone}|${curr.execute_timestamp}`
+            if (!acc[key]) {
+              acc[key] = curr
+            }
+            return acc
+          }, {})
+        )
+    console.timeEnd('allocationQuery s6')
+    console.log('[INFO] allocationQuery: result count =', result?.length || 0)
+   
+
+
+    console.time('allocationQuery s7') // 1.13m -> 689.253ms
+
+    /**
+     * ============================================================
+     * 1. Helper สำหรับสร้าง key
+     * ============================================================
+     */
+
+    const S7_KEY_SEPARATOR = '\u001F'
+
+    const s7KeyValue = (value: any): string => {
+      if (value === null || value === undefined) {
+        return ''
+      }
+
+      return String(value)
+    }
+
+    const createIntradayKey = (gasDay: any, contract: any, shipper: any, point: any): string => {
+      return s7KeyValue(gasDay) + S7_KEY_SEPARATOR + s7KeyValue(contract) + S7_KEY_SEPARATOR + s7KeyValue(shipper) + S7_KEY_SEPARATOR + s7KeyValue(point)
+    }
+
+    /**
+     * ============================================================
+     * 3. สร้าง Map สำหรับ Entry / Exit
+     * ============================================================
+     *
+     * โค้ดเดิมใช้ find()
+     * หากชื่อซ้ำจึงต้องเก็บข้อมูลตัวแรก
+     */
+
+    const entryExitMap = new Map<string, any>()
+
+    for (const entryExit of entryExitMaster ?? []) {
+      const entryExitKey = String(entryExit?.name ?? '').toUpperCase()
+
+      if (!entryExitMap.has(entryExitKey)) {
+        entryExitMap.set(entryExitKey, entryExit)
+      }
+    }
+
+    /**
+     * ============================================================
+     * 4. สร้าง Index สำหรับ Intraday
+     * ============================================================
+     *
+     * รักษาพฤติกรรมโค้ดเดิม:
+     *
+     * const intraFil =
+     *   intradayEviden.find(f => f.gasday === allo.gas_day)?.data || []
+     *
+     * หมายความว่า:
+     * - ใช้ intradayEviden ตัวแรกของแต่ละ gasday
+     *
+     * จากนั้น:
+     * const intraFilValue = intraFil.filter(...)
+     * const last = intraFilValue.at(-1)
+     *
+     * callback เดิมคืน array จาก .filter() ซึ่ง array เป็น truthy
+     * จึงเท่ากับเลือก outer item ตัวสุดท้ายที่มี data
+     */
+
+    const intradaySystemMap = new Map<string, any>()
+
+    const processedIntradayGasDay = new Set<string>()
+
+    for (const intradayRecord of intradayEviden ?? []) {
+      const gasDay = s7KeyValue(intradayRecord?.gasday)
+
+      /**
+       * เดิมใช้ Array.find()
+       * จึงใช้ record แรกของแต่ละ gasday
+       */
+      if (processedIntradayGasDay.has(gasDay)) {
+        continue
+      }
+
+      processedIntradayGasDay.add(gasDay)
+
+      const intraFil = intradayRecord?.data ?? []
+
+      let lastIntraItem: any = undefined
+
+      /**
+       * เลือก outer item ตัวสุดท้ายที่มี data
+       */
+      for (let outerIndex = 0; outerIndex < intraFil.length; outerIndex++) {
+        const outerItem = intraFil[outerIndex]
+
+        if (outerItem?.data) {
+          lastIntraItem = outerItem
+        }
+      }
+
+      const dataIntraDay = lastIntraItem?.data ?? []
+
+      /**
+       * โค้ดเดิมใช้:
+       *
+       * dataIntraDay.find(
+       *   f =>
+       *     f.contract === allo.contract &&
+       *     f.shipper === allo.shipper
+       * )
+       *
+       * จึงต้องเก็บ contract + shipper ตัวแรก
+       */
+      const processedContractShipper = new Set<string>()
+
+      for (let contractIndex = 0; contractIndex < dataIntraDay.length; contractIndex++) {
+        const contractShipperItem = dataIntraDay[contractIndex]
+
+        const contract = contractShipperItem?.contract
+
+        const shipper = contractShipperItem?.shipper
+
+        const contractShipperKey = s7KeyValue(contract) + S7_KEY_SEPARATOR + s7KeyValue(shipper)
+
+        if (processedContractShipper.has(contractShipperKey)) {
+          continue
+        }
+
+        processedContractShipper.add(contractShipperKey)
+
+        const pointList = contractShipperItem?.data ?? []
+
+        /**
+         * โค้ดเดิมใช้:
+         *
+         * dataIntradayFind.find(
+         *   f => f.point === allo.point
+         * )
+         *
+         * จึงต้องเก็บ point ตัวแรก
+         */
+        const processedPoint = new Set<string>()
+
+        for (let pointIndex = 0; pointIndex < pointList.length; pointIndex++) {
+          const pointItem = pointList[pointIndex]
+
+          const pointKey = s7KeyValue(pointItem?.point)
+
+          if (processedPoint.has(pointKey)) {
+            continue
+          }
+
+          processedPoint.add(pointKey)
+
+          const intradayKey = createIntradayKey(gasDay, contract, shipper, pointItem?.point)
+
+          /**
+           * รักษาพฤติกรรมเดิม:
+           *
+           * const intradaySystem =
+           *   intradayUse?.data?.value || null
+           *
+           * ค่า 0 จึงกลายเป็น null เหมือนเดิม
+           */
+          intradaySystemMap.set(intradayKey, pointItem?.value || null)
+        }
+      }
+    }
+
+    /**
+     * ============================================================
+     * 5. สร้าง resultPorp
+     * ============================================================
+     */
+    // NOM
+    // "point_type": "CONCEPT"
+    // 
+
+    const resultLength = result?.length ?? 0
+
+    const resultPorp = new Array(resultLength)
+
+    for (let index = 0; index < resultLength; index++) {
+      const allo = result[index]
+
+      const intradayKey = createIntradayKey(allo?.gas_day, allo?.contract, allo?.shipper, allo?.point)
+
+      const intradaySystem = intradaySystemMap.has(intradayKey) ? intradaySystemMap.get(intradayKey) : null
+
+      const entryExitKey = String(allo?.entry_exit ?? '').toUpperCase()
+
+      const entry_exit_obj = entryExitMap.get(entryExitKey)
+
+      resultPorp[index] = {
+        ...allo,
+        nominationValue: allo?.nominated_value,
+        systemAllocation: allo?.value,
+        previousAllocationTPAforReview: allo?.previous_value,
+        intradaySystem,
+        entry_exit_obj
+      }
+    }
+    /**
+     * ============================================================
+     * 6. Performance Log
+     * ============================================================
+     */
+
+    console.log('allocationQuery s7 performance:', {
+      tab,
+      totalRows: resultLength,
+
+      intradayIndex: intradaySystemMap.size,
+
+      entryExitIndex: entryExitMap.size
+    })
+
+    console.timeEnd('allocationQuery s7')
+
+    console.time('allocationQuery s8')
+
+    const S8_KEY_SEPARATOR = '\u001F'
+
+    const s8KeyValue = (value: any): string => {
+      if (value === null || value === undefined) {
+        return ''
+      }
+
+      return String(value)
+    }
+
+    const createAllocationMasterKey = (gasDay: any, shipper: any, contract: any, point: any, entryExit: any, area: any, zone: any): string => {
+      return s8KeyValue(gasDay) + S8_KEY_SEPARATOR + s8KeyValue(shipper) + S8_KEY_SEPARATOR + s8KeyValue(contract) + S8_KEY_SEPARATOR + s8KeyValue(point) + S8_KEY_SEPARATOR + s8KeyValue(entryExit) + S8_KEY_SEPARATOR + s8KeyValue(area) + S8_KEY_SEPARATOR + s8KeyValue(zone)
+    }
+
+    /**
+     * ============================================================
+     * 1. สร้าง Index ของ allocationMaster
+     * ============================================================
+     *
+     * โค้ดเดิมใช้ allocationMaster.find()
+     * ถ้ามีข้อมูล key ซ้ำ จะได้ข้อมูลตัวแรก
+     *
+     * ดังนั้นห้าม set ทับข้อมูลเดิม
+     */
+    const allocationMasterMap = new Map<string, any>()
+
+    for (let index = 0; index < (allocationMaster?.length ?? 0); index++) {
+      const master = allocationMaster[index]
+
+      const masterKey = createAllocationMasterKey(master?.gas_day_text, master?.shipper_name_text, master?.contract_code_text, master?.point_text, master?.entry_exit_text, master?.area_text, master?.zone_text)
+
+      /**
+       * เก็บตัวแรก เพื่อให้ผลเหมือน Array.find()
+       */
+      if (!allocationMasterMap.has(masterKey)) {
+        allocationMasterMap.set(masterKey, master)
+      }
+    }
+
+    /**
+     * ============================================================
+     * 2. สร้าง response
+     * ============================================================
+     */
+
+    const resultPorpLength = resultPorp?.length ?? 0
+    const response = new Array(resultPorpLength)
+
+    for (let index = 0; index < resultPorpLength; index++) {
+      const item = resultPorp[index]
+
+      const itemKey = createAllocationMasterKey(item?.gas_day, item?.shipper, item?.contract, item?.point, item?.entry_exit, item?.area, item?.zone)
+
+      const aMaster = allocationMasterMap.get(itemKey)
+
+      let shouldReplacePreviousValueWithCurrentValue = false
+      if(!item?.previous_value && aMaster?.allocation_management_shipper_review?.length > 0 && lastestExecuteEod?.execute_timestamp >= item?.execute_timestamp) {
+        shouldReplacePreviousValueWithCurrentValue = true
+      }
+
+      response[index] = {
+        ...item,
+        id: aMaster?.id || null,
+        previous_value: shouldReplacePreviousValueWithCurrentValue ? item?.value : item?.previous_value,
+        previousAllocationTPAforReview: shouldReplacePreviousValueWithCurrentValue ? item?.value : item?.previousAllocationTPAforReview,
+        allocation_status: aMaster?.allocation_status || null,
+        review_code: aMaster?.review_code || null,
+        allocation_management_comment: aMaster?.allocation_management_comment || [],
+        allocation_management_shipper_review: aMaster?.allocation_management_shipper_review || []
+      }
+    }
+
+    console.log('allocationQuery s8 performance:', {
+      resultPorpLength,
+      allocationMasterLength: allocationMaster?.length ?? 0,
+      allocationMasterIndex: allocationMasterMap.size
+    })
+
+    console.timeEnd('allocationQuery s8')
+
+    console.timeEnd('[RUNTIME] allocationQuery')
+    // East_to_RA6
+    // East_to_BVW10
+    // West_to_RA6
+    // West_to_BVW10
+    // nominationValue
+    return response
+  }
+
   // allocationReportViewGet
   async allocationReport(payload: any, userId: any) {
     console.time('[RUNTIME] allocationReport')
-    const {start_date, end_date, skip: skip_, limit: limit_, tab: tab_} = payload
+    const {start_date, end_date, skip: skip_, limit: limit_, tab: tab_, is_last_version} = payload
     const tab = String(tab_)
     const start = getTodayStartAdd7(start_date)
     const end = getTodayEndAdd7(end_date)
     const startDate = start.toDate()
     const endDate = end.toDate()
+    const isLastVersion = `${is_last_version || true}`.trim().toLowerCase() === 'true'
 
     if (!start || !end || !start.isValid() || !end.isValid()) {
       throw new Error('⛔ Invalid date format')
@@ -13387,7 +14835,7 @@ export class AllocationService {
     // *request eviden api
     let evidenApi = []
     if (tab === '1') {
-      evidenApi = await this.repo.getEvidenApiAllocationReportCon(start, end, true)
+      evidenApi = await this.repo.getEvidenApiAllocationReportCon(start, end, isLastVersion)
     } else {
       evidenApi = await this.repo.getEvidenApiAllocationIntradayReportCon(start, end)
     }
@@ -13397,9 +14845,17 @@ export class AllocationService {
       tab === '1'
         ? Object.values(
             flatEvidenApi.reduce((acc, curr) => {
-              const key = `${curr.gas_day}|${curr.shipper}|${curr.contract}|${curr.point}|${curr.entry_exit}|${curr.area}|${curr.zone}`
+              let key = `${curr.gas_day}|${curr.shipper}|${curr.contract}|${curr.point}|${curr.entry_exit}|${curr.area}|${curr.zone}`
+              if(!isLastVersion) {
+                key += `|${curr.execute_timestamp}`
+                if (!acc[key]) {
+                  acc[key] = curr
+                }
+              }
+              else {
               if (!acc[key] || acc[key].execute_timestamp < curr.execute_timestamp) {
                 acc[key] = curr
+              }
               }
               return acc
             }, {})

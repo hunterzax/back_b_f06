@@ -20,6 +20,7 @@ import 'dayjs/locale/th' // นำเข้า locale ภาษาไทย
 import {getTodayEndAdd7, getTodayNowAdd7, getTodayNowDDMMYYYYAdd7, getTodayNowDDMMYYYYDfaultAdd7, getTodayStartAdd7} from 'src/common/utils/date.util'
 import {uploadFilsTemp} from 'src/common/utils/uploadFileIn'
 import {parseToNumber} from 'src/common/utils/number.util'
+import {numberToExcelColumn} from 'src/common/utils/export.util'
 
 dayjs.extend(isBetween) // เปิดใช้งาน plugin isBetween
 dayjs.extend(utc)
@@ -170,16 +171,6 @@ export class PlanningSubmissionFileService {
     return result
   }
 
-  columnIndexToLetter(index) {
-    let letter = ''
-    let tempIndex = index
-    while (tempIndex >= 0) {
-      letter = String.fromCharCode((tempIndex % 26) + 65) + letter
-      tempIndex = Math.floor(tempIndex / 26) - 1
-    }
-    return letter
-  }
-
   columnLetterToIndex(columnLetter) {
     let index = 0
     for (let i = 0; i < columnLetter.length; i++) {
@@ -209,6 +200,41 @@ export class PlanningSubmissionFileService {
     })
 
     const gId = !!shipper_id && shipper_id !== 'null' ? Number(shipper_id) : groups?.id
+
+    const activeNominationDateWhere = {
+      AND: [
+        {
+          start_date: {
+            lte: todayEnd // start_date ต้องก่อนหรือเท่ากับสิ้นสุดวันนี้
+          }
+        },
+        {
+          OR: [
+            {
+              end_date: null
+            }, // ถ้า end_date เป็น null
+            {
+              end_date: {
+                gte: todayStart
+              }
+            } // ถ้า end_date ไม่เป็น null ต้องหลังหรือเท่ากับเริ่มต้นวันนี้
+          ]
+        }
+      ]
+    }
+
+    // nomination_point ที่อยู่ในช่วงวันที่ ใช้จับคู่กับจุดที่เทมเพลตผูกไว้ด้วย id
+    // ชื่อเดียวกัน หรือ ref_id ชี้มาที่ id นั้น ก็นับว่าใช้งานได้
+    const activeNominationPoints = await this.prisma.nomination_point.findMany({
+      where: activeNominationDateWhere,
+      select: {
+        nomination_point: true,
+        ref_id: true
+      }
+    })
+    const activeNominationNames = [...new Set(activeNominationPoints.map((point) => point.nomination_point).filter((name): name is string => !!name))]
+    const activeNominationRefIds = [...new Set(activeNominationPoints.map((point) => point.ref_id).filter((id): id is number => id != null))]
+
     const planningTemplate = await this.prisma.planning_file_submission_template.findFirst({
       where: {
         term_type_id: Number(type),
@@ -234,29 +260,31 @@ export class PlanningSubmissionFileService {
         ],
         planning_file_submission_template_nom: {
           some: {
-            nomination_point: {
-              // area:{
-              AND: [
-                {
-                  start_date: {
-                    lte: todayEnd // start_date ต้องก่อนหรือเท่ากับสิ้นสุดวันนี้
-                  }
-                },
-                {
-                  OR: [
+            OR: [
+              {
+                nomination_point: activeNominationDateWhere
+              },
+              ...(activeNominationNames.length
+                ? [
                     {
-                      end_date: null
-                    }, // ถ้า end_date เป็น null
-                    {
-                      end_date: {
-                        gte: todayStart
+                      nomination_point: {
+                        nomination_point: {
+                          in: activeNominationNames
+                        }
                       }
-                    } // ถ้า end_date ไม่เป็น null ต้องหลังหรือเท่ากับเริ่มต้นวันนี้
+                    }
                   ]
-                }
-              ]
-              // }
-            }
+                : []),
+              ...(activeNominationRefIds.length
+                ? [
+                    {
+                      nomination_point_id: {
+                        in: activeNominationRefIds
+                      }
+                    }
+                  ]
+                : [])
+            ]
           }
         }
       },
@@ -425,12 +453,32 @@ export class PlanningSubmissionFileService {
 
     const dateArr = type === '1' ? this.generateDatesLong(sDate) : type === '2' ? this.generateDatesMedium(sDate) : type === '3' ? this.generateDatesShort(sDate) : null
 
-    let entry = planningTemplate?.planning_file_submission_template_nom.filter((f: any) => {
-      return f?.nomination_point?.entry_exit_id === 1
-    })
-    let exit = planningTemplate?.planning_file_submission_template_nom.filter((f: any) => {
-      return f?.nomination_point?.entry_exit_id === 2
-    })
+    const nominationPointStartTime = (value: any) => {
+      if (value == null) return Number.NEGATIVE_INFINITY;
+      const parsed = dayjs(value);
+      return parsed.isValid() ? parsed.valueOf() : Number.NEGATIVE_INFINITY;
+    };
+    const latestNominationPointByName = new Map<string, any>();
+    (planningTemplate?.planning_file_submission_template_nom ?? []).forEach((item: any, index: number) => {
+      const name = `${item?.nomination_point?.nomination_point ?? ''}`.trim().toLowerCase();
+      const key = name || `__blank_${index}`;
+      const current = latestNominationPointByName.get(key);
+      const candidateStartTime = nominationPointStartTime(item?.nomination_point?.start_date);
+      const currentStartTime = nominationPointStartTime(current?.nomination_point?.start_date);
+      const isNewer = !current
+        || candidateStartTime > currentStartTime
+        || (
+          candidateStartTime === currentStartTime
+          && (item?.nomination_point?.id ?? 0) > (current?.nomination_point?.id ?? 0)
+        );
+      if (isNewer) {
+        latestNominationPointByName.set(key, item);
+      }
+    });
+    const latestTemplateNom = Array.from(latestNominationPointByName.values());
+
+    let entry = latestTemplateNom.filter((f: any) => f?.nomination_point?.entry_exit_id === 1);
+    let exit = latestTemplateNom.filter((f: any) => f?.nomination_point?.entry_exit_id === 2);
 
     let setEntry = entry.flatMap((e: any) => {
       return [
@@ -455,14 +503,6 @@ export class PlanningSubmissionFileService {
               'error type'
     const ShipperName = groupInfo?.name || ''
 
-    const getColumnLetter = (colIndex) => {
-      let letter = ''
-      while (colIndex >= 0) {
-        letter = String.fromCharCode((colIndex % 26) + 65) + letter
-        colIndex = Math.floor(colIndex / 26) - 1
-      }
-      return letter
-    }
     const startColumnIndex = 6 // G = column index 6 (0-based index)
 
     const headerEntry = [
@@ -473,7 +513,7 @@ export class PlanningSubmissionFileService {
       '',
       'MMBtud',
       ...dateArr.map((_, index) => {
-        const colLetter = getColumnLetter(startColumnIndex + index) // หาคอลัมน์จาก index
+        const colLetter = numberToExcelColumn(startColumnIndex + index) // หาคอลัมน์จาก index
         return {
           f: `=SUMIFS(${colLetter}$8:${colLetter}$${setEntry.length + setExit.length + 7},$F$8:$F$${setEntry.length + setExit.length + 7},$F4,$B$8:$B$${setEntry.length + setExit.length + 7},$B4)`
         } // ใช้สูตร dynamic ไล่ตาม column
@@ -495,7 +535,7 @@ export class PlanningSubmissionFileService {
       'MMBtud',
       // ...dateArr.map(() => ''),
       ...dateArr.map((_, index) => {
-        const colLetter = getColumnLetter(startColumnIndex + index) // หาคอลัมน์จาก index
+        const colLetter = numberToExcelColumn(startColumnIndex + index) // หาคอลัมน์จาก index
         return {
           f: `=SUMIFS(${colLetter}$8:${colLetter}$${setEntry.length + setExit.length + 7},$F$8:$F$${setEntry.length + setExit.length + 7},$F5,$B$8:$B$${setEntry.length + setExit.length + 7},$B5)`
         } // ใช้สูตร dynamic ไล่ตาม column
@@ -510,7 +550,7 @@ export class PlanningSubmissionFileService {
       null,
       // ...dateArr.map((_, index) => ({ f: `=G4=G5` })),
       ...dateArr.map((_, index) => {
-        const colLetter = getColumnLetter(startColumnIndex + index) // หาคอลัมน์จาก index
+        const colLetter = numberToExcelColumn(startColumnIndex + index) // หาคอลัมน์จาก index
         return {
           f: `=${colLetter}4=${colLetter}5`
         } // ใช้สูตร dynamic ไล่ตาม column
@@ -571,7 +611,7 @@ export class PlanningSubmissionFileService {
     XLSX.utils.book_append_sheet(workbook, worksheet3, type === '1' ? sheetNameLT[2] : type === '2' ? sheetNameMT[2] : type === '3' ? sheetNameST[2] : '-') // เพิ่ม sheet ลงใน workbook
 
     const lastColumnIndex = headDate.length - 1 // ดัชนีของคอลัมน์สุดท้าย
-    const lastColumnLetter = this.columnIndexToLetter(lastColumnIndex) // ฟังก์ชันแปลงดัชนีเป็นชื่อคอลัมน์
+    const lastColumnLetter = numberToExcelColumn(lastColumnIndex) // ฟังก์ชันแปลงดัชนีเป็นชื่อคอลัมน์
 
     worksheet['!merges'] = worksheet['!merges'] || [] // ตรวจสอบว่ามีการตั้งค่า merge หรือยัง
     worksheet['!merges'].push({
@@ -1572,18 +1612,6 @@ export class PlanningSubmissionFileService {
       }
     }
 
-    const numberToExcelColumn = (num: number) => {
-      let col = '';
-      let n = num + 1; // เพราะ Excel เริ่มที่ 1 (A=1)
-
-      while (n > 0) {
-        let rem = (n - 1) % 26;
-        col = String.fromCharCode(65 + rem) + col;
-        n = Math.floor((n - 1) / 26);
-      }
-
-      return col;
-    };
     const validateList = newData?.reduce((acc: string[], data: any, index: number) => {
       if (index >= rowDataStartAt && !data['0'] && !data['1'] && !data['2'] && !data['3'] && !data['4'] && !data['5']) {
         // acc.push(`Missing data at row ${index + 2}`) // json ที่แปลงมาจาก excel ไม่สามารถนับบันทัดค่าว่างได้
@@ -3830,20 +3858,6 @@ export class PlanningSubmissionFileService {
     const todayStart = getTodayStartAdd7().toDate()
     const todayEnd = getTodayEndAdd7().toDate()
 
-    // helper: แปลงเลขคอลัมน์เป็นตัวอักษร Excel (0 -> A)
-    const numberToExcelColumn = (num: number) => {
-      let col = '';
-      let n = num + 1; // เพราะ Excel เริ่มที่ 1 (A=1)
-
-      while (n > 0) {
-        let rem = (n - 1) % 26;
-        col = String.fromCharCode(65 + rem) + col;
-        n = Math.floor((n - 1) / 26);
-      }
-
-      return col;
-    };
-
     // ฟังก์ชันแปลง DD/MM/YYYY เป็น dayjs
     const parseDayMonthYear = (str) => {
       const [day, month, year] = str.split('/') // แก้ให้รองรับ DD/MM/YYYY
@@ -3912,6 +3926,54 @@ export class PlanningSubmissionFileService {
         },
         HttpStatus.BAD_REQUEST
       )
+    }
+
+    // newData[5] คือหัววันที่ ตรงกับแถว 7 ใน Excel เพราะ parser ตัดแถวว่างแถวแรกออก
+    const periodHeaderRow = 7
+    const periodCellText = (value: unknown) => (value == null ? '' : String(value).trim())
+    // เทียบหัววันที่ในไฟล์กับค่าที่ template ของ term ต้องมี
+    // ช่วงรายปีของ Long Term เป็นเลขปี 4 หลัก เช่น "2046" นอกนั้นเป็นวัน DD/MM/YYYY
+    const isSamePeriodHeader = (actual: string, expected: string) => {
+      // ปีเทียบข้อความหลัง trim เพื่อให้ number 2046 กับ string "2046" ผ่านเท่ากัน
+      if (/^\d{4}$/.test(expected)) {
+        return actual === expected
+      }
+      // วันเทียบที่ระดับวัน รองรับทั้ง 01/01/2027 และ 1/1/2027 จาก parser
+      const parsedActual = dayjs(actual, ['DD/MM/YYYY', 'D/M/YYYY'], true)
+      const parsedExpected = dayjs(expected, 'DD/MM/YYYY', true)
+      return parsedActual.isValid() && parsedExpected.isValid() && parsedActual.isSame(parsedExpected, 'day')
+    }
+    // คืนข้อความ error ทีละช่อง บอกคอลัมน์ แถว 7 ค่าจริง และค่าที่คาดไว้
+    const collectPeriodHeaderErrors = (headerRow: any, expectedDates: string[], sheetName: string) => {
+      const errors: string[] = []
+      // คอลัมน์ที่มีค่าในไฟล์ เรียงจากซ้ายไปขวา เริ่มที่คอลัมน์ G (index 6)
+      const columnKeys = Object.keys(headerRow ?? {})
+        .map((key) => Number(key))
+        .filter((key) => Number.isFinite(key) && key >= columnDataStartAt)
+        .sort((a, b) => a - b)
+
+      // ช่องที่อยู่ในช่วง template แต่ค่าไม่ตรง หรือช่องนั้นว่าง
+      expectedDates.forEach((expected, index) => {
+        const columnIndex = columnDataStartAt + index
+        const actual = periodCellText(headerRow?.[columnIndex] ?? headerRow?.[String(columnIndex)])
+        const expectedText = String(expected).trim()
+        if (!isSamePeriodHeader(actual, expectedText)) {
+          const shown = actual === '' ? 'empty' : `"${actual}"`
+          errors.push(`Column ${numberToExcelColumn(columnIndex)} row ${periodHeaderRow} in sheet ${sheetName} is ${shown}. Expected "${expectedText}".`)
+        }
+      })
+
+      // ช่องที่อยู่เลยช่วง template เช่น มีคอลัมน์ต่อท้ายเกินจำนวนเดือนหรือปีที่กำหนด
+      const lastExpectedColumn = columnDataStartAt + expectedDates.length - 1
+      columnKeys.forEach((columnIndex) => {
+        if (columnIndex > lastExpectedColumn) {
+          const actual = periodCellText(headerRow?.[columnIndex])
+          const shown = actual === '' ? 'empty' : `"${actual}"`
+          errors.push(`Column ${numberToExcelColumn(columnIndex)} row ${periodHeaderRow} in sheet ${sheetName} is ${shown}. Expected no such column.`)
+        }
+      })
+
+      return errors
     }
 
     // --- โหลดข้อมูล multi-sheet และกำหนดชื่อ sheet ตาม term ---
@@ -4160,6 +4222,13 @@ export class PlanningSubmissionFileService {
         validateList.push(`${msgReturn} in sheet ${newDataName}`)
         continue
       } else {
+        // เทียบหัววัน/เดือน/ปีทีละคอลัมน์กับช่วงที่ template ของ term นี้ต้องมี
+        const periodErrors = collectPeriodHeaderErrors(resultDate, dateArr, newDataName)
+        if (periodErrors.length > 0) {
+          validateList.push(...periodErrors)
+          continue
+        }
+
         // const isEqual = newArrHead.every((value, index) => value === dateArr[index]); // every นี้ไม่มีทางเท่ากันอยู่แล้วเพราะ array newArrHead มีแต่ TRUE ส่วน dateArr มีแต่วันที่
         // แถว flag ต้องเป็น TRUE/1 ทั้งหมด
         const isEqual = newArrHead.every((value) => value === 'TRUE' || value === '1')

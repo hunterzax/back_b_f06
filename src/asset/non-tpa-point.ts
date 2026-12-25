@@ -9,10 +9,8 @@ import {PrismaService} from 'prisma/prisma.service'
 import * as dayjs from 'dayjs'
 import * as utc from 'dayjs/plugin/utc'
 import * as timezone from 'dayjs/plugin/timezone'
-import {
-  checkStartEndBoom,
-  getTodayNowAdd7
-} from 'src/common/utils/date.util'
+import {getTodayNowAdd7} from 'src/common/utils/date.util'
+import {autoEndRange, autoEndRowData, classifyAutoEndDate} from 'src/common/utils/auto-end-date.util'
 
 dayjs.extend(utc)
 dayjs.extend(timezone)
@@ -114,33 +112,10 @@ export class AssetNonTpaPointService {
         }
       )
 
-    let flagSE = false
+    const range = autoEndRange(start_date, end_date)
+    const decision = classifyAutoEndDate(checkSE, range.start, range.end)
 
-    if (checkSE.length > 0) {
-      for (
-        let i = 0;
-        i < checkSE.length;
-        i++
-      ) {
-        const isOverlap =
-          await checkStartEndBoom(
-            checkSE[i]
-              ?.start_date,
-            checkSE[i]
-              ?.end_date,
-            start_date,
-            end_date
-          )
-        if (isOverlap) {
-          flagSE = true
-          break
-        }
-      }
-    } else {
-      flagSE = false
-    }
-
-    if (flagSE) {
+    if (decision.action === 'overlap') {
       throw new HttpException(
         {
           status:
@@ -153,7 +128,14 @@ export class AssetNonTpaPointService {
     }
 
     const nonTpaPointCreate =
-      await this.prisma.non_tpa_point.create(
+      await this.prisma.$transaction(async (tx) => {
+        if (decision.action === 'autoEnd') {
+          await tx.non_tpa_point.updateMany({
+            where: {id: {in: decision.ids}},
+            data: autoEndRowData(range.start, userId)
+          })
+        }
+        return tx.non_tpa_point.create(
         {
           data: {
             ...dataWithout,
@@ -198,6 +180,7 @@ export class AssetNonTpaPointService {
           }
         }
       )
+      })
     return nonTpaPointCreate
     // } catch (error) {
     //   if (
@@ -250,33 +233,10 @@ export class AssetNonTpaPointService {
         }
       )
 
-    let flagSE = false
+    const range = autoEndRange(start_date, end_date)
+    const decision = classifyAutoEndDate(checkSE, range.start, range.end, Number(id))
 
-    if (checkSE.length > 0) {
-      for (
-        let i = 0;
-        i < checkSE.length;
-        i++
-      ) {
-        const isOverlap =
-          await checkStartEndBoom(
-            checkSE[i]
-              ?.start_date,
-            checkSE[i]
-              ?.end_date,
-            start_date,
-            end_date
-          )
-        if (isOverlap) {
-          flagSE = true
-          break
-        }
-      }
-    } else {
-      flagSE = false
-    }
-
-    if (flagSE) {
+    if (decision.action === 'overlap') {
       throw new HttpException(
         {
           status:
@@ -289,7 +249,14 @@ export class AssetNonTpaPointService {
     }
 
     const nominationPointEdit =
-      await this.prisma.non_tpa_point.update(
+      await this.prisma.$transaction(async (tx) => {
+        if (decision.action === 'autoEnd') {
+          await tx.non_tpa_point.updateMany({
+            where: {id: {in: decision.ids}},
+            data: autoEndRowData(range.start, userId)
+          })
+        }
+        return tx.non_tpa_point.update(
         {
           where: {
             id: Number(id)
@@ -337,6 +304,7 @@ export class AssetNonTpaPointService {
           }
         }
       )
+      })
     return nominationPointEdit
   }
 }

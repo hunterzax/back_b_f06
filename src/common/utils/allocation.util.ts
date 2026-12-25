@@ -2458,3 +2458,29 @@ export function getIntradayAllocationGasDays(
   }
   return intradayDays
 }
+
+export function normalizedShipperIds(shipperId: any){
+  if (!shipperId) return []
+
+  if (Array.isArray(shipperId)) {
+    return shipperId
+  }
+
+  if (typeof shipperId === 'string') {
+    const value = shipperId.trim()
+
+    // กรณี "['NGP-S16-001','NGP-S16-002']"
+    if (value.startsWith('[') && value.endsWith(']')) {
+      return value
+        .slice(1, -1)
+        .split(',')
+        .map((item) => item.trim().replace(/^['"]|['"]$/g, ''))
+        .filter(Boolean)
+    }
+
+    // กรณี "NGP-S16-001"
+    return [value]
+  }
+
+  return []
+}

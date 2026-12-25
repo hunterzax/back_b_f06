@@ -2769,6 +2769,51 @@ export class AssetNominationPointService {
     }
   }
 
+  private groupPointByLatest<
+    T extends {
+      id?: number
+      start_date?: Date | string | null
+    }
+  >(points: T[], nameKey: keyof T) {
+    const groups = new Map<string, T[]>()
+    const unnamed: T[] = []
+
+    for (const point of points) {
+      const name = point[nameKey]
+      if (typeof name !== 'string' || !name) {
+        unnamed.push(point)
+        continue
+      }
+      const list = groups.get(name)
+      if (list) {
+        list.push(point)
+      } else {
+        groups.set(name, [point])
+      }
+    }
+
+    const toTime = (value?: Date | string | null) => {
+      if (!value) return 0
+      const time = new Date(value).getTime()
+      return Number.isNaN(time) ? 0 : time
+    }
+
+    const nested = Array.from(groups.values()).map((list) => {
+      const sorted = [...list].sort((a, b) => {
+        const byStart = toTime(b.start_date) - toTime(a.start_date)
+        if (byStart !== 0) return byStart
+        return (b.id || 0) - (a.id || 0)
+      })
+      const [latest, ...older] = sorted
+      return {
+        ...latest,
+        history: older,
+      }
+    })
+
+    return [...nested, ...unnamed]
+  }
+
   async nominationPointByShipperOrContract(payload: any, userId: any) {
     const { shipper_id, contract_code, start_date, end_date, is_include_concept_point, is_only_RA6_and_BVW10_concept_point } = payload;
     const isIncludeConceptPoint = is_include_concept_point == 'true' || is_include_concept_point == true;
@@ -3021,6 +3066,14 @@ export class AssetNominationPointService {
         ],
       },
       orderBy: { nomination_point: 'asc' },
+      include: {
+        area: {
+          include: {
+            zone: true,
+          }
+        },
+        zone: true,
+      }
     });
 
     if(isIncludeConceptPoint) {
@@ -3066,9 +3119,12 @@ export class AssetNominationPointService {
         orderBy: { concept_point: 'asc' },
       })
 
-      return [...nominationPointApi, ...conceptPoint];
+      return [
+        ...this.groupPointByLatest(nominationPointApi, 'nomination_point'),
+        ...this.groupPointByLatest(conceptPoint, 'concept_point'),
+      ];
     }
 
-    return nominationPointApi;
+    return this.groupPointByLatest(nominationPointApi, 'nomination_point');
   }
 }
